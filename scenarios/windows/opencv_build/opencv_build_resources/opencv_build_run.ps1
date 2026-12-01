@@ -3,7 +3,9 @@
 
 param(
     [string]$logFile = "",
-    [string]$startTime = (Get-Date).ToString("o")
+    [string]$startTime = (Get-Date).ToString("o"),
+    [string]$sharedBuildJobs = "auto",
+    [switch]$enableClServerMode = $true
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
@@ -95,6 +97,83 @@ function checkCmd {
     }
 }
 
+function Resolve-OpenCVSharedBuildJobs {
+    param([string]$SharedBuildJobs = "auto")
+
+    if ($SharedBuildJobs.Trim().ToLowerInvariant() -eq 'auto') {
+        $count = [Environment]::ProcessorCount
+        if ($count -lt 1) {
+            throw ' ERROR - CPU capacity is unavailable; supply an explicit shared build budget.'
+        }
+        return $count
+    }
+    $count = 0
+    if (-not [int]::TryParse($SharedBuildJobs, [ref]$count) -or $count -lt 0) {
+        throw ' ERROR - sharedBuildJobs must be auto or an integer from 0 to 2147483647.'
+    }
+    return $count
+}
+
+function Get-OpenCVBuildArguments {
+    param(
+        [ValidateRange(0, 2147483647)][int]$SharedBuildJobs,
+        [switch]$Install,
+        [switch]$EnableClServerMode
+    )
+
+    $arguments = if ($Install) {
+        @('--build', '.', '--target', 'INSTALL', '--config', 'Release')
+    } else {
+        @('--build', '.', '--config', 'Release')
+    }
+    if ($SharedBuildJobs -gt 0) {
+        $arguments += @(
+            '--parallel', "$SharedBuildJobs", '--',
+            '/p:MultiProcCL=true', "/p:MultiProcMaxCount=$SharedBuildJobs",
+            '/p:EnforceProcessCountAcrossBuilds=true', '/nr:false'
+        )
+        if ($EnableClServerMode) { $arguments += '/p:EnableClServerMode=true' }
+    }
+    return $arguments
+}
+
+function Assert-OpenCVClServerSupport {
+    param([Parameter(Mandatory)][string]$BuildDirectory)
+
+    $cache = Get-Content -LiteralPath (Join-Path $BuildDirectory 'CMakeCache.txt') -Raw -ErrorAction Stop
+    if ($cache -notmatch '(?m)^CMAKE_GENERATOR:INTERNAL=Visual Studio [^\r\n]+\r?$') {
+        throw ' ERROR - CL server mode requires a configured Visual Studio build.'
+    }
+    $records = @(Get-ChildItem -LiteralPath (Join-Path $BuildDirectory 'CMakeFiles') -Directory -ErrorAction Stop |
+        ForEach-Object { Join-Path $_.FullName 'VCTargetsPath.txt' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    if ($records.Count -ne 1) {
+        throw ' ERROR - Cannot uniquely identify the configured VC targets for CL server mode.'
+    }
+    $targetsPath = (Get-Content -LiteralPath $records[0] -Raw -ErrorAction Stop).Trim()
+    if ($env:VCTargetsPath -and
+        [IO.Path]::GetFullPath($env:VCTargetsPath).TrimEnd('\') -ne
+        [IO.Path]::GetFullPath($targetsPath).TrimEnd('\')) {
+        throw ' ERROR - VCTargetsPath overrides the configured VC targets; CL server capability is unverified.'
+    }
+    $commonTargets = Join-Path $targetsPath 'Microsoft.CppCommon.targets'
+    $taskAssembly = Join-Path $targetsPath 'Microsoft.Build.CppTasks.Common.dll'
+    if (-not (Test-Path -LiteralPath $commonTargets -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $taskAssembly -PathType Leaf)) {
+        throw ' ERROR - Configured VC targets or C++ task assembly are missing for CL server mode.'
+    }
+    [xml]$targets = Get-Content -LiteralPath $commonTargets -Raw -ErrorAction Stop
+    $clTask = $targets.SelectSingleNode('//*[local-name()="CL" and @EnableClServerMode="$(EnableClServerMode)"]')
+    $metadata = $targets.SelectSingleNode('//*[local-name()="ClCompile" and contains(@Condition, "$(EnableClServerMode)") ]/*[local-name()="EnableClServerMode" and text()="true"]')
+    if (-not $clTask -or -not $metadata) {
+        throw ' ERROR - Configured VC targets do not expose the required CL-server task and compilation wiring.'
+    }
+}
+
+$resolvedSharedBuildJobs = Resolve-OpenCVSharedBuildJobs -SharedBuildJobs $sharedBuildJobs
+$buildArguments = @(Get-OpenCVBuildArguments -SharedBuildJobs $resolvedSharedBuildJobs -EnableClServerMode:$enableClServerMode)
+$installArguments = @(Get-OpenCVBuildArguments -SharedBuildJobs $resolvedSharedBuildJobs -Install -EnableClServerMode:$enableClServerMode)
+
 Set-Content -Path $logFile -encoding utf8 "-- opencv_build_run started ($logSuffix version)"
 Write-RunPhaseMarker "phase.run_prep.start"
 
@@ -122,6 +201,12 @@ if (-not (Test-Path "$scriptDrive\opencv\build_msvc")) {
 }
 
 Set-Location "$scriptDrive\opencv\build_msvc"
+if ($enableClServerMode -and $resolvedSharedBuildJobs -gt 0) {
+    Assert-OpenCVClServerSupport -BuildDirectory $PWD.Path
+    "CL server mode enabled; configured VC target wiring verified." | log
+} elseif ($resolvedSharedBuildJobs -eq 0) {
+    "Reference build selected; shared scheduling and CL server are not applied." | log
+}
 # Redirect cmake output to per-phase logs preserved in hobl_data. Without
 # redirection, stdout goes only to the RPC buffer (lost on timeout); inside
 # Measure-Command, stdout is silently discarded entirely.
@@ -136,11 +221,14 @@ check($lastexitcode)
 $time = Get-Date -Format "HH:mm:ss"
 "$time - Build OpenCV Project" | log
 "Build output: $buildLog" | log
+if ($resolvedSharedBuildJobs -gt 0) {
+    "Shared MSBuild project/compiler budget: $resolvedSharedBuildJobs processes (requested: $sharedBuildJobs; not a thread cap)" | log
+}
 Write-RunPhaseMarker "phase.run_prep.end"
 Write-RunPhaseMarker "phase.run_build.start"
 
 $buildDuration = Measure-Command {
-    cmake --build . --config Release *> $buildLog
+    cmake @buildArguments *> $buildLog
 }
 if ($lastexitcode -ne 0) {
     " ERROR - cmake build failed. See $buildLog for details." | log
@@ -158,7 +246,7 @@ $time = Get-Date -Format "HH:mm:ss"
 $time = Get-Date -Format "HH:mm:ss"
 "$time - Build OpenCV Install Project" | log
 "Install output: $installLog" | log
-cmake --build . --target INSTALL --config Release *> $installLog
+cmake @installArguments *> $installLog
 if ($lastexitcode -ne 0) {
     " ERROR - cmake INSTALL failed. See $installLog for details." | log
     Exit 1
