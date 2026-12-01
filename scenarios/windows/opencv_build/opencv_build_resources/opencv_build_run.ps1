@@ -4,9 +4,8 @@
 param(
     [string]$logFile = "",
     [string]$startTime = (Get-Date).ToString("o"),
-    [ValidateRange(0, 2147483647)]
-    [int]$sharedBuildJobs = 0,
-    [switch]$enableClServerMode
+    [string]$sharedBuildJobs = "auto",
+    [switch]$enableClServerMode = $true
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
@@ -98,12 +97,29 @@ function checkCmd {
     }
 }
 
-function Get-OpenCVBuildArguments {
-    param([int]$SharedBuildJobs, [switch]$Install, [switch]$EnableClServerMode)
+function Resolve-OpenCVSharedBuildJobs {
+    param([string]$SharedBuildJobs = "auto")
 
-    if ($EnableClServerMode -and $SharedBuildJobs -le 0) {
-        throw ' ERROR - CL server mode requires a positive shared build budget.'
+    if ($SharedBuildJobs.Trim().ToLowerInvariant() -eq 'auto') {
+        $count = [Environment]::ProcessorCount
+        if ($count -lt 1) {
+            throw ' ERROR - CPU capacity is unavailable; supply an explicit shared build budget.'
+        }
+        return $count
     }
+    $count = 0
+    if (-not [int]::TryParse($SharedBuildJobs, [ref]$count) -or $count -lt 0) {
+        throw ' ERROR - sharedBuildJobs must be auto or an integer from 0 to 2147483647.'
+    }
+    return $count
+}
+
+function Get-OpenCVBuildArguments {
+    param(
+        [ValidateRange(0, 2147483647)][int]$SharedBuildJobs,
+        [switch]$Install,
+        [switch]$EnableClServerMode
+    )
 
     $arguments = if ($Install) {
         @('--build', '.', '--target', 'INSTALL', '--config', 'Release')
@@ -116,8 +132,8 @@ function Get-OpenCVBuildArguments {
             '/p:MultiProcCL=true', "/p:MultiProcMaxCount=$SharedBuildJobs",
             '/p:EnforceProcessCountAcrossBuilds=true', '/nr:false'
         )
+        if ($EnableClServerMode) { $arguments += '/p:EnableClServerMode=true' }
     }
-    if ($EnableClServerMode) { $arguments += '/p:EnableClServerMode=true' }
     return $arguments
 }
 
@@ -154,8 +170,9 @@ function Assert-OpenCVClServerSupport {
     }
 }
 
-$buildArguments = @(Get-OpenCVBuildArguments -SharedBuildJobs $sharedBuildJobs -EnableClServerMode:$enableClServerMode)
-$installArguments = @(Get-OpenCVBuildArguments -SharedBuildJobs $sharedBuildJobs -Install -EnableClServerMode:$enableClServerMode)
+$resolvedSharedBuildJobs = Resolve-OpenCVSharedBuildJobs -SharedBuildJobs $sharedBuildJobs
+$buildArguments = @(Get-OpenCVBuildArguments -SharedBuildJobs $resolvedSharedBuildJobs -EnableClServerMode:$enableClServerMode)
+$installArguments = @(Get-OpenCVBuildArguments -SharedBuildJobs $resolvedSharedBuildJobs -Install -EnableClServerMode:$enableClServerMode)
 
 Set-Content -Path $logFile -encoding utf8 "-- opencv_build_run started ($logSuffix version)"
 Write-RunPhaseMarker "phase.run_prep.start"
@@ -184,9 +201,11 @@ if (-not (Test-Path "$scriptDrive\opencv\build_msvc")) {
 }
 
 Set-Location "$scriptDrive\opencv\build_msvc"
-if ($enableClServerMode) {
+if ($enableClServerMode -and $resolvedSharedBuildJobs -gt 0) {
     Assert-OpenCVClServerSupport -BuildDirectory $PWD.Path
-    "CL server mode explicitly enabled; configured VC target wiring verified." | log
+    "CL server mode enabled; configured VC target wiring verified." | log
+} elseif ($resolvedSharedBuildJobs -eq 0) {
+    "Reference build selected; shared scheduling and CL server are not applied." | log
 }
 # Redirect cmake output to per-phase logs preserved in hobl_data. Without
 # redirection, stdout goes only to the RPC buffer (lost on timeout); inside
@@ -202,8 +221,8 @@ check($lastexitcode)
 $time = Get-Date -Format "HH:mm:ss"
 "$time - Build OpenCV Project" | log
 "Build output: $buildLog" | log
-if ($sharedBuildJobs -gt 0) {
-    "Shared MSBuild project/compiler budget: $sharedBuildJobs processes (not a thread cap)" | log
+if ($resolvedSharedBuildJobs -gt 0) {
+    "Shared MSBuild project/compiler budget: $resolvedSharedBuildJobs processes (requested: $sharedBuildJobs; not a thread cap)" | log
 }
 Write-RunPhaseMarker "phase.run_prep.end"
 Write-RunPhaseMarker "phase.run_build.start"
