@@ -19,12 +19,26 @@ class OpencvBuild(core.app_scenario.Scenario):
 
     # Set default parameters
     Params.setDefault(module, 'loops', '1')
+    Params.setDefault(module, 'shared_build_jobs', '0')
+    Params.setDefault(module, 'enable_cl_server_mode', 'false', valOptions=["true", "false"])
 
 
     def setUp(self):
         # Get parameters
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
+        try:
+            self.shared_build_jobs = int(Params.get(self.module, 'shared_build_jobs'))
+        except (TypeError, ValueError) as error:
+            raise ValueError("opencv_build.shared_build_jobs must be an integer from 0 to 2147483647") from error
+        if not 0 <= self.shared_build_jobs <= 2147483647:
+            raise ValueError("opencv_build.shared_build_jobs must be an integer from 0 to 2147483647")
+        cl_server_mode = Params.get(self.module, 'enable_cl_server_mode')
+        if not isinstance(cl_server_mode, str) or cl_server_mode.strip().lower() not in ("true", "false"):
+            raise ValueError("opencv_build.enable_cl_server_mode must be true or false")
+        self.enable_cl_server_mode = cl_server_mode.strip().lower() == "true"
+        if self.enable_cl_server_mode and not self.shared_build_jobs:
+            raise ValueError("opencv_build.enable_cl_server_mode requires positive shared_build_jobs")
 
         self.target = f"{self.dut_exec_path}\\{self.resources}"
 
@@ -43,6 +57,12 @@ class OpencvBuild(core.app_scenario.Scenario):
             finally:
                 self._copy_data_from_remote(self.result_dir)
             self.createPrepStatusControlFile(self.prep_version)
+        elif self.shared_build_jobs:
+            self._upload(
+                f"scenarios\\windows\\{self.module}\\{self.resources}\\{self.module}_run.ps1",
+                self.target,
+                check_modified=False,
+            )
 
         # Call base class setUp() to dump config, call tool callbacks, and start measurment
         core.app_scenario.Scenario.setUp(self)
@@ -52,7 +72,12 @@ class OpencvBuild(core.app_scenario.Scenario):
         start_time = datetime.now().astimezone().isoformat()
         for i in range(int(self.loops)):
             logging.info(f"Running loop {i + 1}")
-            self._call(["pwsh", f"{self.target}\\{self.module}_run.ps1 -startTime {start_time}"], timeout = 3600)
+            arguments = f"{self.target}\\{self.module}_run.ps1 -startTime {start_time}"
+            if self.shared_build_jobs:
+                arguments += f" -sharedBuildJobs {self.shared_build_jobs}"
+            if self.enable_cl_server_mode:
+                arguments += " -enableClServerMode"
+            self._call(["pwsh", arguments], timeout = 3600)
 
     def tearDown(self):
         logging.info("Performing teardown.")
