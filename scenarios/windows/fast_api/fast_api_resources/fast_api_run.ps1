@@ -104,216 +104,24 @@ function log {
 }
 Set-Content -Path $logFile -encoding utf8 "-- fast_api run started"
 
-# Fix Windows Store Python PATH issue by prioritizing pyenv paths permanently
-"Optimizing Python PATH priority permanently..." | log
-
-$pyenvPaths = @(
-    "$env:USERPROFILE\.pyenv\pyenv-win\shims",
-    "$env:USERPROFILE\.pyenv\pyenv-win\bin"
-)
-
-# Function to optimize PATH order permanently
-function Set-OptimizedPathOrder {
-    Write-Host "`n=== Optimizing PATH Permanently ===" -ForegroundColor Magenta
-
-    function ConvertTo-NormalizedPathEntry {
-        param([string]$Entry)
-
-        if (-not $Entry) { return $null }
-        $value = $Entry.Trim().Trim('"')
-        if (-not $value) { return $null }
-
-        if ($value.Length -gt 3 -and $value.EndsWith("\")) {
-            $value = $value.TrimEnd("\\")
-        }
-
-        return $value
-    }
-
-    function Get-PathEntries {
-        param([string]$PathValue)
-
-        $entries = New-Object System.Collections.Generic.List[string]
-        if (-not $PathValue) { return $entries }
-
-        foreach ($segment in ($PathValue -split ';')) {
-            $normalized = ConvertTo-NormalizedPathEntry -Entry $segment
-            if ($normalized) {
-                $entries.Add($normalized)
-            }
-        }
-
-        return $entries
-    }
-
-    function Add-UniquePathEntry {
-        param(
-            [System.Collections.Generic.List[string]]$List,
-            [hashtable]$Seen,
-            [string]$Entry
-        )
-
-        $normalized = ConvertTo-NormalizedPathEntry -Entry $Entry
-        if (-not $normalized) { return }
-
-        $key = $normalized.ToLowerInvariant()
-        if (-not $Seen.ContainsKey($key)) {
-            $List.Add($normalized)
-            $Seen[$key] = $true
-        }
-    }
-    
-    # Check if running as administrator
-    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")
-    
-    # Get current User PATH
-    $currentUserPath = [System.Environment]::GetEnvironmentVariable('PATH', 'User')
-    Write-Host "Original User PATH length: $($currentUserPath.Length) characters" -ForegroundColor Gray
-
-    $windowsAppsCanonical = ConvertTo-NormalizedPathEntry -Entry "$env:LOCALAPPDATA\Microsoft\WindowsApps"
-    $windowsAppsCanonicalKey = $windowsAppsCanonical.ToLowerInvariant()
-    $windowsAppsEnvKey = "%localappdata%\microsoft\windowsapps"
-
-    $pyenvPathKeys = @{}
-    foreach ($pyenvPath in $pyenvPaths) {
-        $normalizedPyenv = ConvertTo-NormalizedPathEntry -Entry $pyenvPath
-        if ($normalizedPyenv) {
-            $pyenvPathKeys[$normalizedPyenv.ToLowerInvariant()] = $true
-        }
-    }
-
-    $userEntries = Get-PathEntries -PathValue $currentUserPath
-    $cleanUserEntries = New-Object System.Collections.Generic.List[string]
-    $cleanUserSeen = @{}
-    $hadWindowsAppsInUserPath = $false
-
-    foreach ($entry in $userEntries) {
-        $entryKey = $entry.ToLowerInvariant()
-
-        if ($entryKey -eq $windowsAppsCanonicalKey -or $entryKey -eq $windowsAppsEnvKey) {
-            $hadWindowsAppsInUserPath = $true
-            continue
-        }
-
-        if ($pyenvPathKeys.ContainsKey($entryKey)) {
-            Write-Host "Removing existing pyenv path: $entry" -ForegroundColor Gray
-            continue
-        }
-
-        Add-UniquePathEntry -List $cleanUserEntries -Seen $cleanUserSeen -Entry $entry
-    }
-
-    $newUserEntries = New-Object System.Collections.Generic.List[string]
-    $newUserSeen = @{}
-
-    foreach ($pyenvPath in $pyenvPaths) {
-        Add-UniquePathEntry -List $newUserEntries -Seen $newUserSeen -Entry $pyenvPath
-    }
-
-    foreach ($entry in $cleanUserEntries) {
-        Add-UniquePathEntry -List $newUserEntries -Seen $newUserSeen -Entry $entry
-    }
-
-    if ($hadWindowsAppsInUserPath -or (Test-Path $windowsAppsCanonical)) {
-        Add-UniquePathEntry -List $newUserEntries -Seen $newUserSeen -Entry $windowsAppsCanonical
-    }
-
-    $newUserPath = ($newUserEntries -join ';')
-    
-    try {
-        # Update User PATH permanently
-        Write-Host "Updating User PATH permanently..." -ForegroundColor Yellow
-        [System.Environment]::SetEnvironmentVariable('PATH', $newUserPath, 'User')
-        Write-Host "New User PATH length: $($newUserPath.Length) characters" -ForegroundColor Gray
-        
-        if ($isAdmin) {
-            Write-Host "Running as Administrator - also updating Machine PATH" -ForegroundColor Green
-            
-            # Get and clean Machine PATH
-            $machinePath = [System.Environment]::GetEnvironmentVariable('PATH', 'Machine')
-            $machineEntries = Get-PathEntries -PathValue $machinePath
-            $cleanMachineEntries = New-Object System.Collections.Generic.List[string]
-            $cleanMachineSeen = @{}
-
-            foreach ($entry in $machineEntries) {
-                if ($pyenvPathKeys.ContainsKey($entry.ToLowerInvariant())) {
-                    continue
-                }
-                Add-UniquePathEntry -List $cleanMachineEntries -Seen $cleanMachineSeen -Entry $entry
-            }
-
-            $newMachineEntries = New-Object System.Collections.Generic.List[string]
-            $newMachineSeen = @{}
-            foreach ($pyenvPath in $pyenvPaths) {
-                Add-UniquePathEntry -List $newMachineEntries -Seen $newMachineSeen -Entry $pyenvPath
-            }
-            foreach ($entry in $cleanMachineEntries) {
-                Add-UniquePathEntry -List $newMachineEntries -Seen $newMachineSeen -Entry $entry
-            }
-
-            $newMachinePath = ($newMachineEntries -join ';')
-            
-            Write-Host "Updating Machine PATH permanently..." -ForegroundColor Yellow
-            [System.Environment]::SetEnvironmentVariable('PATH', $newMachinePath, 'Machine')
-        }
-        
-        # Update current session PATH to match Windows standard: Machine + User
-        $machinePath = [System.Environment]::GetEnvironmentVariable('PATH', 'Machine')
-        $env:PATH = $machinePath + ";" + $newUserPath
-        
-        Write-Host "PATH optimization complete!" -ForegroundColor Green
-        Write-Host "pyenv paths have FIRST priority" -ForegroundColor Green
-        if ($hadWindowsAppsInUserPath -or (Test-Path $windowsAppsCanonical)) {
-            Write-Host "Windows Store Python moved to LAST priority" -ForegroundColor Green
-        }
-        if ($isAdmin) {
-            Write-Host "Changes applied system-wide for all users" -ForegroundColor Green
-        }
-        
-    } catch {
-        Write-Host "Failed to update PATH: $($_.Exception.Message)" -ForegroundColor Red
-        Exit 1
-    }
-}
-
-# Optimize PATH permanently
-Set-OptimizedPathOrder
-
-# PATH is now optimized: pyenv first (from User PATH), then system dirs (from Machine PATH)
-# Windows Store Python is at the end with lowest priority
-
-# Verify required commands are findable on PATH after Set-OptimizedPathOrder.
-# Fail fast with a clear diagnostic instead of a chain of "term not recognized" errors.
-foreach ($cmd in @('pyenv', 'python')) {
-    $resolved = Get-Command $cmd -ErrorAction SilentlyContinue
-    if (-not $resolved) {
-        " ERROR - Required command '$cmd' not found on PATH after PATH optimization." | log
-        " ERROR - Prep may not have completed, or the RPC service has a stale PATH." | log
-        " ERROR - PATH: $env:Path" | log
-        Exit 1
-    }
-    "Found ${cmd}: $($resolved.Source)" | log
-}
-
-Set-Location "$scriptDrive\FastAPI"
-
-"Setting Python global version to $pythonVersion..." | log
-pyenv global $pythonVersion
-if ($LASTEXITCODE -ne 0) {
-    " ERROR - Failed to set Python version $pythonVersion. Make sure it's installed via pyenv." | log
-    "Run the FastAPI prep script first to install the correct Python version." | log
+try {
+    Set-Location -LiteralPath "$scriptDrive\fastapi" -ErrorAction Stop
+    $stateDir = "$scriptDrive\hobl_bin\fast_api_state"
+    $env:UV_CACHE_DIR = Join-Path $stateDir "uv-cache"
+    $env:TEMP = Join-Path $stateDir "temp"
+    $env:TMP = $env:TMPDIR = $env:TEMP
+    New-Item -ItemType Directory -Force -Path $env:UV_CACHE_DIR, $env:TEMP -ErrorAction Stop | Out-Null
+} catch {
+    " ERROR - Could not set up FastAPI working paths: $($_.Exception.Message)" | log
     Exit 1
 }
+"uv cache: $env:UV_CACHE_DIR; temporary files: $env:TEMP" | log
 
-# --- Validate per-scenario venv and required packages ---
-# Prep stages all Python packages into a private venv under this scenario's
-# resource directory. We invoke that venv's python.exe by absolute path to
-# bypass any pyenv/PATH instability caused by other scenarios. If the venv
-# is missing or an expected package is not importable, we fail fast with a
-# clear diagnostic instead of cryptic errors mid-build.
 $venvPython = "$scriptDrive\hobl_bin\fast_api_resources\.venv\Scripts\python.exe"
-if (-not (Test-Path $venvPython)) {
-    " ERROR - fast_api venv missing at $venvPython" | log
+$basePython = Join-Path $stateDir "pyenv\pyenv-win\versions\$pythonVersion\python.exe"
+if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $basePython -PathType Leaf)) {
+    " ERROR - FastAPI Python missing. Expected venv: $venvPython; base: $basePython" | log
     " ERROR - Prep state is corrupt. Re-prep required:" | log
     " ERROR -   delete $scriptDrive\hobl_bin\prep_status\fast_api<version> on the DUT and re-run." | log
     Exit 1
@@ -327,11 +135,21 @@ if (-not (Test-Path -LiteralPath $venvUv -PathType Leaf)) {
 }
 "Using uv: $venvUv" | log
 
-"Validating venv has required packages..." | log
-& $venvPython -c "import coverage, pytest; print('coverage', coverage.__version__, '| pytest', pytest.__version__)" 2>&1 | log
+"Validating venv base and required packages..." | log
+$validatePython = @'
+import os
+import sys
+print('Base Python:', sys._base_executable, flush=True)
+if os.path.normcase(sys._base_executable) != os.path.normcase(sys.argv[1]):
+    sys.exit('Unexpected base Python')
+import coverage
+import pytest
+print('coverage', coverage.__version__, '| pytest', pytest.__version__)
+'@
+& $venvPython -c $validatePython $basePython 2>&1 | log
 if ($LASTEXITCODE -ne 0) {
-    " ERROR - venv has missing/broken Python packages (coverage, pytest expected)." | log
-    " ERROR - Possible causes: Defender quarantine, disk cleanup, or external tampering." | log
+    " ERROR - venv has an unexpected base Python or missing/broken packages (coverage, pytest expected)." | log
+    " ERROR - Possible causes: stale prep, disk cleanup, Defender quarantine, or external tampering." | log
     " ERROR - Re-prep required: delete $scriptDrive\hobl_bin\prep_status\fast_api<version> on the DUT and re-run." | log
     Exit 1
 }

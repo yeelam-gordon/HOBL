@@ -568,318 +568,56 @@ try {
 }
 $Env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 
-"-- Installing python environment" | log
-"Installing pyenv-win for Python version management..." | log
+# Keep the Python toolchain and its working files on the scenario volume. Use
+# the same pyenv-win source as its profile installer, without running that installer.
+$stateDir = "$scriptDrive\hobl_bin\fast_api_state"
+$env:UV_CACHE_DIR = Join-Path $stateDir "uv-cache"
+$env:PIP_CACHE_DIR = Join-Path $stateDir "pip-cache"
+$env:TEMP = Join-Path $stateDir "temp"
+$env:TMP = $env:TMPDIR = $env:TEMP
 try {
-    Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/pyenv-win/pyenv-win/master/pyenv-win/install-pyenv-win.ps1" -OutFile "./install-pyenv-win.ps1"
-    & "./install-pyenv-win.ps1"
-    "pyenv-win installation completed" | log
+    New-Item -ItemType Directory -Force -Path $env:UV_CACHE_DIR, $env:PIP_CACHE_DIR, $env:TEMP -ErrorAction Stop | Out-Null
 } catch {
-    " ERROR - Failed to install pyenv-win: $($_.Exception.Message)" | log
+    " ERROR - Could not set up FastAPI working paths: $($_.Exception.Message)" | log
     Exit 1
 }
+"uv cache: $env:UV_CACHE_DIR; pip cache: $env:PIP_CACHE_DIR; temporary files: $env:TEMP" | log
 
-# Fix Windows Store Python PATH issue by prioritizing pyenv paths permanently
-"Optimizing Python PATH priority permanently..." | log
-
-$pyenvPaths = @(
-    "$env:USERPROFILE\.pyenv\pyenv-win\shims",
-    "$env:USERPROFILE\.pyenv\pyenv-win\bin"
-)
-
-# Function to optimize PATH order permanently
-function Set-OptimizedPathOrder {
-    "=== Optimizing PATH Permanently ===" | log
-
-    function Normalize-PathEntry {
-        param([string]$Entry)
-
-        if (-not $Entry) { return $null }
-        $value = $Entry.Trim().Trim('"')
-        if (-not $value) { return $null }
-
-        if ($value.Length -gt 3 -and $value.EndsWith("\")) {
-            $value = $value.TrimEnd("\\")
-        }
-
-        return $value
-    }
-
-    function Get-PathEntries {
-        param([string]$PathValue)
-
-        $entries = New-Object System.Collections.Generic.List[string]
-        if (-not $PathValue) { return $entries }
-
-        foreach ($segment in ($PathValue -split ';')) {
-            $normalized = Normalize-PathEntry -Entry $segment
-            if ($normalized) {
-                $entries.Add($normalized)
-            }
-        }
-
-        return $entries
-    }
-
-    function Add-UniquePathEntry {
-        param(
-            [System.Collections.Generic.List[string]]$List,
-            [hashtable]$Seen,
-            [string]$Entry
-        )
-
-        $normalized = Normalize-PathEntry -Entry $Entry
-        if (-not $normalized) { return }
-
-        $key = $normalized.ToLowerInvariant()
-        if (-not $Seen.ContainsKey($key)) {
-            $List.Add($normalized)
-            $Seen[$key] = $true
-        }
-    }
-    
-    # Check if running as administrator
-    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")
-    
-    # Get current User PATH
-    $currentUserPath = [System.Environment]::GetEnvironmentVariable('PATH', 'User')
-    "Original User PATH length: $($currentUserPath.Length) characters" | log
-
-    $windowsAppsCanonical = Normalize-PathEntry -Entry "$env:LOCALAPPDATA\Microsoft\WindowsApps"
-    $windowsAppsCanonicalKey = $windowsAppsCanonical.ToLowerInvariant()
-    $windowsAppsEnvKey = "%localappdata%\microsoft\windowsapps"
-
-    $pyenvPathKeys = @{}
-    foreach ($pyenvPath in $pyenvPaths) {
-        $normalizedPyenv = Normalize-PathEntry -Entry $pyenvPath
-        if ($normalizedPyenv) {
-            $pyenvPathKeys[$normalizedPyenv.ToLowerInvariant()] = $true
-        }
-    }
-
-    $userEntries = Get-PathEntries -PathValue $currentUserPath
-    $cleanUserEntries = New-Object System.Collections.Generic.List[string]
-    $cleanUserSeen = @{}
-    $hadWindowsAppsInUserPath = $false
-
-    foreach ($entry in $userEntries) {
-        $entryKey = $entry.ToLowerInvariant()
-
-        if ($entryKey -eq $windowsAppsCanonicalKey -or $entryKey -eq $windowsAppsEnvKey) {
-            $hadWindowsAppsInUserPath = $true
-            continue
-        }
-
-        if ($pyenvPathKeys.ContainsKey($entryKey)) {
-            "Removing existing pyenv path: $entry" | log
-            continue
-        }
-
-        Add-UniquePathEntry -List $cleanUserEntries -Seen $cleanUserSeen -Entry $entry
-    }
-
-    $newUserEntries = New-Object System.Collections.Generic.List[string]
-    $newUserSeen = @{}
-
-    foreach ($pyenvPath in $pyenvPaths) {
-        Add-UniquePathEntry -List $newUserEntries -Seen $newUserSeen -Entry $pyenvPath
-    }
-
-    foreach ($entry in $cleanUserEntries) {
-        Add-UniquePathEntry -List $newUserEntries -Seen $newUserSeen -Entry $entry
-    }
-
-    if ($hadWindowsAppsInUserPath -or (Test-Path $windowsAppsCanonical)) {
-        Add-UniquePathEntry -List $newUserEntries -Seen $newUserSeen -Entry $windowsAppsCanonical
-    }
-
-    $newUserPath = ($newUserEntries -join ';')
-    
-    try {
-        # Update User PATH permanently
-        "Updating User PATH permanently..." | log
-        [System.Environment]::SetEnvironmentVariable('PATH', $newUserPath, 'User')
-        "New User PATH length: $($newUserPath.Length) characters" | log
-        
-        if ($isAdmin) {
-            "Running as Administrator - also updating Machine PATH" | log
-            
-            # Get and clean Machine PATH
-            $machinePath = [System.Environment]::GetEnvironmentVariable('PATH', 'Machine')
-            $machineEntries = Get-PathEntries -PathValue $machinePath
-            $cleanMachineEntries = New-Object System.Collections.Generic.List[string]
-            $cleanMachineSeen = @{}
-
-            foreach ($entry in $machineEntries) {
-                if ($pyenvPathKeys.ContainsKey($entry.ToLowerInvariant())) {
-                    continue
-                }
-                Add-UniquePathEntry -List $cleanMachineEntries -Seen $cleanMachineSeen -Entry $entry
-            }
-
-            $newMachineEntries = New-Object System.Collections.Generic.List[string]
-            $newMachineSeen = @{}
-            foreach ($pyenvPath in $pyenvPaths) {
-                Add-UniquePathEntry -List $newMachineEntries -Seen $newMachineSeen -Entry $pyenvPath
-            }
-            foreach ($entry in $cleanMachineEntries) {
-                Add-UniquePathEntry -List $newMachineEntries -Seen $newMachineSeen -Entry $entry
-            }
-
-            $newMachinePath = ($newMachineEntries -join ';')
-            
-            "Updating Machine PATH permanently..." | log
-            [System.Environment]::SetEnvironmentVariable('PATH', $newMachinePath, 'Machine')
-        }
-        
-        # Update current session PATH to match Windows standard: Machine + User
-        $machinePath = [System.Environment]::GetEnvironmentVariable('PATH', 'Machine')
-        $env:PATH = $machinePath + ";" + $newUserPath
-        
-        # Log PATH diagnostic information
-        "=== PATH Diagnostic Information ===" | log
-        "Final User PATH length: $($newUserPath.Length) characters" | log
-        "Final Machine PATH length: $($machinePath.Length) characters" | log
-        "Combined session PATH length: $($env:PATH.Length) characters" | log
-        "First 3 paths in session PATH:" | log
-        $firstThreePaths = ($env:PATH -split ";")[0..2]
-        for ($i = 0; $i -lt $firstThreePaths.Count; $i++) {
-            "  [$($i+1)]: $($firstThreePaths[$i])" | log
-        }
-        "Last 3 paths in session PATH:" | log
-        $allPaths = $env:PATH -split ";"
-        $lastThreePaths = $allPaths[($allPaths.Count-3)..($allPaths.Count-1)]
-        for ($i = 0; $i -lt $lastThreePaths.Count; $i++) {
-            "  [$(($allPaths.Count-3)+$i+1)]: $($lastThreePaths[$i])" | log
-        }
-        
-        "PATH optimization complete!" | log
-        "pyenv paths have FIRST priority" | log
-        if ($hadWindowsAppsInUserPath -or (Test-Path $windowsAppsCanonical)) {
-            "Windows Store Python moved to LAST priority" | log
-        }
-        if ($isAdmin) {
-            "Changes applied system-wide for all users" | log
-        }
-        
-    } catch {
-        " ERROR - Failed to update PATH: $($_.Exception.Message)" | log
-        Exit 1
-    }
+$pyenvRepo = Join-Path $stateDir "pyenv"
+$pyenvHome = Join-Path $pyenvRepo "pyenv-win"
+$pyenv = Join-Path $pyenvHome "bin\pyenv.bat"
+$expectedPython = Join-Path $pyenvHome "versions\$pythonVersion\python.exe"
+if (-not (Test-Path -LiteralPath $pyenv -PathType Leaf)) {
+    "Cloning private pyenv-win into $pyenvRepo" | log
+    git clone --depth 1 --branch master https://github.com/pyenv-win/pyenv-win.git $pyenvRepo
+    check($LASTEXITCODE)
 }
 
-# Optimize PATH permanently
-Set-OptimizedPathOrder
-
-# Additional PATH verification for troubleshooting
-"=== POST-OPTIMIZATION PATH VERIFICATION ===" | log
-"Current session PATH contains pyenv shims: $($env:PATH -like "*pyenv*shims*")" | log
-"Current session PATH contains System32: $($env:PATH -like "*System32*")" | log
-"Current session PATH contains WindowsApps: $($env:PATH -like "*WindowsApps*")" | log
-
-# --- Install Python via pyenv (conditional — DO NOT use -f) ---
-# Force-reinstall (`-f`) wipes the pyenv version directory including any packages
-# installed by other scenarios that share this Python version. We only install
-# when the version is truly missing.
-"-- Installing python $pythonVersion for $logSuffix" | log
-$installedVersions = (pyenv versions --bare 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
-if ($installedVersions -notcontains $pythonVersion) {
-    "Installing Python $pythonVersion via pyenv (this may take several minutes)..." | log
-    pyenv install $pythonVersion
-    check($lastexitcode)
-} else {
-    "Python $pythonVersion already installed via pyenv — preserving existing install" | log
-}
-
-"Setting Python $pythonVersion as global version..." | log
-pyenv global $pythonVersion
-check($lastexitcode)
-# Override the release's .python-version (3.11) for this process.
+# Process-only selection overrides the release's .python-version.
+$env:PYENV = $env:PYENV_ROOT = $env:PYENV_HOME = "$pyenvHome\"
 $env:PYENV_VERSION = $pythonVersion
-
-# Comprehensive Python detection and verification
-function Find-AllPython {
-    "=== Python Detection Report ===" | log
-    
-    # Check PATH
-    "`n1. Python in PATH:" | log
-    try {
-        $pathPython = Get-Command python -ErrorAction SilentlyContinue
-        if ($pathPython) {
-            "  Found: $($pathPython.Source)" | log
-            & python --version 2>&1 | log
-        } else {
-            "  No python in PATH" | log
-        }
-    } catch {
-        "  No python in PATH" | log
-    }
-    
-    # Check pyenv
-    "`n2. pyenv-win managed Python:" | log
-    if (Get-Command pyenv -ErrorAction SilentlyContinue) {
-        "  pyenv is available" | log
-        pyenv versions | log
-    } else {
-        "  pyenv not found" | log
-    }
+if (-not (Test-Path -LiteralPath $expectedPython -PathType Leaf)) {
+    "Installing Python $pythonVersion via private pyenv-win" | log
+    & $pyenv install $pythonVersion
+    check($LASTEXITCODE)
 }
-
-# Run the detection
-Find-AllPython
-
-# Verify pyenv Python is being used
-"`n=== Python Resolution Verification ===" | log
-$whichPython = Get-Command python -ErrorAction SilentlyContinue
-if ($whichPython) {
-    "Resolved python.exe: $($whichPython.Source)" | log
-    if ($whichPython.Source -like "*pyenv*") {
-        "SUCCESS: pyenv Python is being used" | log
-    } else {
-        "WARNING: Non-pyenv Python is being used" | log
-        "This may cause version conflicts" | log
-    }
-} else {
-    " ERROR - No python found in PATH" | log
+$pyenvPython = & $pyenv which python
+check($LASTEXITCODE)
+if ($pyenvPython -ne $expectedPython -or -not (Test-Path -LiteralPath $expectedPython -PathType Leaf)) {
+    " ERROR - Expected private base Python at $expectedPython; pyenv resolved: $pyenvPython" | log
     Exit 1
 }
-
-"Verifying Python installation..." | log
-pyenv versions | log
+$currentPythonVersion = & $pyenvPython --version
+check($LASTEXITCODE)
+if ($currentPythonVersion -ne "Python $($pythonVersion -replace '-arm$', '')") {
+    " ERROR - Wrong Python version at $pyenvPython. Expected: $pythonVersion, got: $currentPythonVersion" | log
+    Exit 1
+}
+"Base pyenv Python: $pyenvPython ($currentPythonVersion)" | log
 
 "-- Installing dependencies" | log
-checkSetLocation "$scriptDrive\FastAPI"
-
-# Final verification that correct Python version is active
-"Final Python version verification before installing dependencies..." | log
-$currentPythonVersion = & python --version 2>&1
-"Current Python version: $currentPythonVersion" | log
-
-$expectedVersionPattern = $pythonVersion -replace "-arm", ""
-if ($currentPythonVersion -like "*$expectedVersionPattern*") {
-    "Correct Python version ($pythonVersion) is active" | log
-} else {
-    " ERROR - Wrong Python version active. Expected: $pythonVersion, Got: $currentPythonVersion" | log
-    "Please check pyenv configuration" | log
-    Exit 1
-}
-
-# --- Create per-scenario venv ---
-# Packages live in this scenario's private venv directory, NOT in the shared pyenv
-# site-packages. This isolates fast_api's packages from any future `pyenv install`
-# (force or otherwise) from other scenarios, and from `pyenv global` switches.
+checkSetLocation "$scriptDrive\fastapi"
 $venvDir = "$scriptDrive\hobl_bin\fast_api_resources\.venv"
-$pyenvPythonRaw = (pyenv which python 2>$null)
-if (-not $pyenvPythonRaw) {
-    " ERROR - pyenv which python returned no path; pyenv install may have failed" | log
-    Exit 1
-}
-$pyenvPython = $pyenvPythonRaw.Trim()
-if (-not (Test-Path $pyenvPython)) {
-    " ERROR - pyenv python not found at: $pyenvPython" | log
-    Exit 1
-}
-"Base pyenv python: $pyenvPython" | log
 
 if (Test-Path $venvDir) {
     "Removing existing venv to ensure clean rebuild: $venvDir" | log
