@@ -7,10 +7,13 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 
 ## What HOBL sets up (from `fast_api_resources/fast_api_prep.ps1`)
 
-- Python 3.12.10 via pyenv (isolated venv)
+- Python 3.12.10 via a private pyenv-win checkout under `<drive>\hobl_bin\fast_api_state`
+  and a venv under `<drive>\hobl_bin\fast_api_resources`
 - Visual Studio 2022 C++ build tools (for native extension builds)
 - Git (winget)
 - Clones `https://github.com/fastapi/fastapi.git` to `<drive>\fastapi`
+- Keeps Python workload temp files and the uv/pip caches under
+  `<drive>\hobl_bin\fast_api_state`, without changing the user or system Python configuration
 
 ## Run it standalone (Windows)
 
