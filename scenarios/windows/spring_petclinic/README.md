@@ -133,10 +133,18 @@ From the HOBL checkout:
 
 ```powershell
 pwsh -NoLogo -NoProfile -File .\scenarios\windows\spring_petclinic\tests\Test-PetclinicMaven.ps1
+if ($LASTEXITCODE -ne 0) { throw 'PowerShell source/mock tests failed' }
 python -B -m unittest discover -s .\scenarios\windows\spring_petclinic\tests -p test_scenario.py -v
+if ($LASTEXITCODE -ne 0) { throw 'Python scenario tests failed' }
 ```
 
 These are source/route/mock tests, not evidence of performance or a live daemon.
+The PowerShell test also supports in-process `&` invocation under `try/catch`;
+use `$?`/exceptions for that call, not the native-process `$LASTEXITCODE`.
+Workload helpers are deliberately caller-local in either mode, and an injected
+`Write-Error` must fail under the test's `Stop` policy. Mock native exit state is
+restored. The workload fixture evaluates the resource's actual assignment to
+create a caller-bound callback, rather than invoking an unbound AST scriptblock.
 See [the candidate-bound lab protocol](VALIDATION.md) before allocating a
 performance run.
 

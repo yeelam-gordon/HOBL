@@ -5,6 +5,9 @@
 $ErrorActionPreference = 'Stop'
 $resources = Join-Path (Split-Path $PSScriptRoot) 'spring_petclinic_resources'
 $module = Import-Module "$resources\PetclinicMaven.psm1" -Force -PassThru
+$exitVariable = Get-Variable LASTEXITCODE -Scope Global -ErrorAction Ignore
+$hadExitCode = $null -ne $exitVariable
+$exitCodeBefore = if ($hadExitCode) { $exitVariable.Value } else { $null }
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("petclinic-mocks-" + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $scratch
 $checks = 0
@@ -128,6 +131,11 @@ try {
         foreach ($call in $calls) {
             Assert (($call -join '|') -ceq (($route.Options + '--stop') -join '|')) 'Stop must use only this registry'
         }
+        # A nonterminating error must become a failure under this test's Stop
+        # policy, including when a caller-bound callback crosses the module.
+        MustFail {
+            Invoke-PetclinicMvndScope $route { Write-Error 'injected callback Write-Error' } "$scratch\stop-error.log"
+        } 'injected callback Write-Error'
         & $module { $script:stopCode = 7 }
         MustFail { Invoke-PetclinicMvndScope $route {} "$scratch\stop-failed.log" } 'Private daemon stop failed'
         foreach ($name in $names) {
@@ -147,15 +155,20 @@ try {
     Assert ($a.Storage -ne $b.Storage -and (Test-Path $a.Storage) -and (Test-Path $b.Storage)) 'Registries must be fresh and disjoint'
     Assert ($a.Options[0] -eq '--serial' -and $a.Options[2] -eq "-Dmvnd.daemonStorage=$($a.Storage)") 'Serial pinned-JDK private route differs'
 
-    # Execute the actual workload AST with fake Maven and fixture paths. No
-    # source rewriting and no original prep, system paths or binaries executed.
+    # Keep workload helpers deliberately caller-local even under pwsh -File.
+    # This makes an unbound AST callback fail in either invocation mode.
+    & {
+    # Evaluate the actual assignment in this caller scope so its nested literal
+    # callback binds exactly as in the run script. AST.GetScriptBlock() alone is
+    # unbound: a module invocation then cannot see script-local log/functions.
+    # No source rewriting, original prep, system paths or binaries executed.
     $tokens = $null; $errors = $null
     $runAst = [Management.Automation.Language.Parser]::ParseFile("$resources\spring_petclinic_run.ps1", [ref]$tokens, [ref]$errors)
     $assignment = $runAst.Find({
         param($node)
         $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$workload'
     }, $true)
-    $workload = $assignment.Right.Expression.ScriptBlock.GetScriptBlock()
+    . ([scriptblock]::Create($assignment.Extent.Text))
     $scriptDrive = Join-Path $scratch 'workload'
     $data = Join-Path $scriptDrive 'hobl_data'
     $dataRoot = $data
@@ -167,7 +180,7 @@ try {
     $startTime = (Get-Date).ToString('o')
     $mavenCommand = 'Invoke-MockMaven'
     $mavenOptions = $a.Options
-    function log { process { } }
+    function log { process { $script:logCalls++ } }
     function Write-RunPhaseMarker { param($Marker) }
     function Invoke-MockMaven {
         $phase = @($args | Where-Object { $_ -in @('clean', 'package', 'test') })[0]
@@ -175,10 +188,23 @@ try {
         $global:LASTEXITCODE = if ($phase -eq $script:failurePhase) { 17 } else { 0 }
         'Mock Maven output, not a build'
     }
-    & $module { $script:stopCode = 0 }
+    & $module {
+        $script:stopCode = 0
+        # A sentinel makes this test independent of any caller-global "log".
+        function script:log { throw 'unbound callback escaped caller log scope' }
+    }
+    # Negative control: the original unbound fixture must fail before any fake
+    # Maven phase. This is not how the resource's literal assignment is bound.
+    $script:phaseCalls = @()
+    $unboundWorkload = $assignment.Right.Expression.ScriptBlock.GetScriptBlock()
+    MustFail {
+        Invoke-PetclinicMvndScope $route $unboundWorkload "$data\unbound-stop.log"
+    } 'unbound callback escaped caller log scope'
+    Assert ($script:phaseCalls.Count -eq 0) 'Unbound negative control reached a Maven phase'
     foreach ($case in @('none', 'clean', 'package', 'test')) {
         Get-ChildItem $data -File | Remove-Item
         $script:phaseCalls = @()
+        $script:logCalls = 0
         $script:failurePhase = $case
         $beforeStops = (& $module { ,$script:calls }).Count
         $action = { Invoke-PetclinicMvndScope $route $workload "$data\stop.log" }
@@ -190,12 +216,14 @@ try {
             default { 'clean|package|test' }
         }
         Assert (($script:phaseCalls -join '|') -eq $expectedPhases) 'Work continued after a failed phase'
+        Assert ($script:logCalls -gt 0) 'Caller-local log was not resolved'
         Assert ((Test-Path "$data\spring_petclinic_results.csv") -eq ($case -eq 'none')) 'Failed phase emitted success metrics'
     }
     # A stop failure invalidates the run even if workload metrics already exist.
     $script:failurePhase = 'none'
     & $module { $script:stopCode = 7 }
     MustFail { Invoke-PetclinicMvndScope $route $workload "$data\stop-failed.log" } 'Private daemon stop failed'
+    }
 
     $run = Get-Content "$resources\spring_petclinic_run.ps1" -Raw
     Assert (([regex]::Matches($run, 'Measure-Command\s*\{')).Count -eq 2) 'Only package/test may be timed'
@@ -207,7 +235,17 @@ try {
     Assert ($run.Contains('$scenarioRuntime = [math]::Round($buildTime + $testTime, 2)')) 'CSV timing definition changed'
     Write-Output "PASS: $checks source/route/scoped-stop/restoration assertions; NO Java/Maven/network/performance execution."
 } finally {
-    Remove-Module $module -Force
-    # Only the unique mock allocation created by this test is removed.
-    Remove-Item -LiteralPath $scratch -Recurse -Force
+    try {
+        Remove-Module $module -Force
+        # Only the unique mock allocation created by this test is removed.
+        Remove-Item -LiteralPath $scratch -Recurse -Force
+    } finally {
+        # Fake native commands must not contaminate an in-process caller's exit
+        # status. The caller should still use try/catch and $? for a .ps1 call.
+        if ($hadExitCode) {
+            Set-Variable LASTEXITCODE -Scope Global -Value $exitCodeBefore
+        } else {
+            Remove-Variable LASTEXITCODE -Scope Global -ErrorAction Ignore
+        }
+    }
 }
