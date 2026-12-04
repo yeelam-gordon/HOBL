@@ -3,23 +3,46 @@
 
 param(
     [string]$logFile = "",
-    [string]$startTime = (Get-Date).ToString("o")
+    [string]$startTime = (Get-Date).ToString("o"),
+    [ValidateSet('originalwrapper', 'experimental-mvnd')][string]$mavenMode = 'originalwrapper',
+    [string]$mvndHome = "",
+    [string]$workspaceRoot = "",
+    [string]$projectRoot = "",
+    [string]$javaHome = ""
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
+Import-Module "$PSScriptRoot\PetclinicMaven.psm1" -Force
+$explicitWorkspace = [bool]($workspaceRoot -or $projectRoot -or $javaHome)
+if ($explicitWorkspace) {
+    $workspace = Get-PetclinicWorkspace -WorkspaceRoot $workspaceRoot -ProjectRoot $projectRoot -JavaHome $javaHome
+    $workspaceRoot = $workspace.Root
+    $projectRoot = $workspace.Project
+    $javaHome = $workspace.Java
+    $dataRoot = $workspace.Data
+    $mavenRepository = $workspace.Repository
+    if ($logFile -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($logFile)) -ine $dataRoot) {
+        throw " ERROR - Explicit-workspace logFile must be directly under its hobl_data directory."
+    }
+} else {
+    $workspaceRoot = $scriptDrive
+    $projectRoot = "$scriptDrive\spring-petclinic"
+    $dataRoot = "$scriptDrive\hobl_data"
+    $mavenRepository = "$scriptDrive\temp\m2-spring-petclinic"
+}
 
-if (-not (Test-Path "$scriptDrive\hobl_data")) {
-    Write-Host " ERROR - Required directory not found: $scriptDrive\hobl_data" -ForegroundColor Red
+if (-not (Test-Path $dataRoot)) {
+    Write-Host " ERROR - Required directory not found: $dataRoot" -ForegroundColor Red
     Exit 1
 }
-if (-not (Test-Path "$scriptDrive\hobl_bin")) {
+if (-not $explicitWorkspace -and -not (Test-Path "$scriptDrive\hobl_bin")) {
     Write-Host " ERROR - Required directory not found: $scriptDrive\hobl_bin" -ForegroundColor Red
     Exit 1
 }
 
-$timeTraceFile = "$scriptDrive\hobl_data\result_time.trace"
+$timeTraceFile = "$dataRoot\result_time.trace"
 
-if (-not $logFile) { $logFile = "$scriptDrive\hobl_data\spring_petclinic_run.log" }
+if (-not $logFile) { $logFile = "$dataRoot\spring_petclinic_run.log" }
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -95,9 +118,7 @@ $Env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";
 
 # Find the Microsoft JDK 25 installation dynamically
 $microsoftJdkBase = "${env:ProgramFiles}\Microsoft"
-$javaHome = $null
-
-if (Test-Path $microsoftJdkBase) {
+if (-not $explicitWorkspace -and (Test-Path $microsoftJdkBase)) {
     # Look for any jdk-25.* directory
     $jdkDirs = Get-ChildItem -Path $microsoftJdkBase -Directory -Filter "jdk-25.*" | Sort-Object Name -Descending
     if ($jdkDirs.Count -gt 0) {
@@ -116,8 +137,25 @@ if ($javaHome -and (Test-Path $javaHome)) {
     Exit 1
 }
 
-Set-Location "$scriptDrive\spring-petclinic"
+Set-Location -LiteralPath $projectRoot -ErrorAction Stop
 
+if ($explicitWorkspace -or $mavenMode -eq 'experimental-mvnd') {
+    $sourceHead = git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $sourceHead -ne '6feeae0f13e0e258eedc99832416b42bb13779b1') {
+        throw " ERROR - Experimental/explicit-workspace mode requires the pinned Petclinic checkout."
+    }
+    $sourceChanges = git status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $sourceChanges) {
+        throw " ERROR - Experimental/explicit-workspace mode requires an unchanged Petclinic checkout."
+    }
+}
+$route = New-PetclinicMavenRoute -Mode $mavenMode -Home $mvndHome -JavaHome $javaHome -StorageParent $dataRoot
+$mavenCommand = $route.Command
+$mavenOptions = $route.Options
+"Maven mode: $mavenMode; daemon storage: $($route.Storage)" | log
+
+# Preserve the same three commands and Measure-Command boundaries in both modes.
+$workload = {
 # ============================================================================
 # Clean phase (not timed)
 # ============================================================================
@@ -127,10 +165,10 @@ Set-Location "$scriptDrive\spring-petclinic"
 # Measure-Command which DISCARDS stdout entirely, so file redirection is the
 # only way to capture their output.
 "-- spring_petclinic clean started" | log
-$mavenCleanLog = "$scriptDrive\hobl_data\spring_petclinic_maven_clean_$($logSuffix.ToLower()).log"
+$mavenCleanLog = "$dataRoot\spring_petclinic_maven_clean_$($logSuffix.ToLower()).log"
 "-- Maven clean output: $mavenCleanLog" | log
-.\mvnw.cmd "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" clean *> $mavenCleanLog
-check($lastexitcode)
+& $mavenCommand @mavenOptions "-Dmaven.repo.local=$mavenRepository" clean *> $mavenCleanLog
+if ($LASTEXITCODE -ne 0) { throw " ERROR - Maven clean failed. See $mavenCleanLog" }
 "-- spring_petclinic clean completed" | log
 
 # ============================================================================
@@ -140,15 +178,15 @@ check($lastexitcode)
 Write-RunPhaseMarker "phase.run_prep.end"
 Write-RunPhaseMarker "phase.run_build.start"
 
-$mavenBuildLog = "$scriptDrive\hobl_data\spring_petclinic_maven_build_$($logSuffix.ToLower()).log"
+$mavenBuildLog = "$dataRoot\spring_petclinic_maven_build_$($logSuffix.ToLower()).log"
 "-- Maven build output: $mavenBuildLog" | log
 
 $buildDuration = Measure-Command {
-    .\mvnw.cmd -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" "-DskipTests" package *> $mavenBuildLog
+    & $mavenCommand @mavenOptions -o "-Dmaven.repo.local=$mavenRepository" "-DskipTests" package *> $mavenBuildLog
 }
 if ($LASTEXITCODE -ne 0) {
-    " ERROR - Offline build failed. See $mavenBuildLog for Maven output. Ensure prep completed online and populated $scriptDrive\temp\m2-spring-petclinic" | log
-    Exit 1
+    " ERROR - Offline build failed. See $mavenBuildLog for Maven output. Ensure prep completed online and populated $mavenRepository" | log
+    throw " ERROR - Offline build failed."
 }
 
 $buildTime = [math]::Round($buildDuration.TotalSeconds, 2)
@@ -161,15 +199,15 @@ Write-RunPhaseMarker "phase.run_test.start"
 # ============================================================================
 "-- spring_petclinic test started" | log
 
-$mavenTestLog = "$scriptDrive\hobl_data\spring_petclinic_maven_test_$($logSuffix.ToLower()).log"
+$mavenTestLog = "$dataRoot\spring_petclinic_maven_test_$($logSuffix.ToLower()).log"
 "-- Maven test output: $mavenTestLog" | log
 
 $testDuration = Measure-Command {
-    .\mvnw.cmd -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" test *> $mavenTestLog
+    & $mavenCommand @mavenOptions -o "-Dmaven.repo.local=$mavenRepository" test *> $mavenTestLog
 }
 if ($LASTEXITCODE -ne 0) {
-    " ERROR - Offline test failed. See $mavenTestLog for Maven output. Ensure prep completed online and populated $scriptDrive\temp\m2-spring-petclinic" | log
-    Exit 1
+    " ERROR - Offline test failed. See $mavenTestLog for Maven output. Ensure prep completed online and populated $mavenRepository" | log
+    throw " ERROR - Offline test failed."
 }
 Write-RunPhaseMarker "phase.run_test.end"
 Write-RunPhaseMarker "phase.run_results.start"
@@ -220,5 +258,16 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
 Add-Content -Path $timeTraceFile -Value $traceContent -Encoding UTF8
 
 Write-RunPhaseMarker "phase.run_results.end"
+}
 
+try {
+    if ($mavenMode -eq 'experimental-mvnd') {
+        Invoke-PetclinicMvndScope -Route $route -Workload $workload -StopLog "$dataRoot\spring_petclinic_mvnd_stop.log"
+    } else {
+        & $workload
+    }
+} catch {
+    " ERROR - $($_.Exception.Message)" | log
+    Exit 1
+}
 Exit 0
