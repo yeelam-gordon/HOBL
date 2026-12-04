@@ -63,6 +63,26 @@ try {
     MustFail { Assert-PetclinicMvndHome $sdk $jdk } 'SDK file differs'
     & $module { Remove-Item Function:\Get-FileHash }
 
+    # Workspace admission never creates or falls back to application/tool paths.
+    # Java release admission was tested above; stub it only for portable path tests.
+    & $module { function script:Assert-PetclinicJavaHome { param($JavaHome) } }
+    $state = Join-Path $scratch 'state'
+    $project = Join-Path $scratch 'project'
+    $null = New-Item -ItemType Directory -Path $state, $project, "$state\hobl_data", "$state\temp\m2-spring-petclinic"
+    $workspace = Get-PetclinicWorkspace $state $project $jdk
+    Assert ($workspace.Project -eq $project -and $workspace.Java -eq $jdk) 'Explicit inputs changed'
+    Assert ($workspace.Data -eq "$state\hobl_data" -and $workspace.Repository -eq "$state\temp\m2-spring-petclinic") 'State/cache escaped the explicit workspace'
+    MustFail { Get-PetclinicWorkspace $state '' $jdk } 'absolute'
+    MustFail { Get-PetclinicWorkspace $state $project '' } 'absolute'
+    MustFail { Get-PetclinicWorkspace 'relative' $project $jdk } 'absolute'
+    MustFail { Get-PetclinicWorkspace "$scratch\missing" $project $jdk } 'does not exist'
+    MustFail { Get-PetclinicWorkspace $state $state $jdk } 'disjoint'
+    MustFail { Get-PetclinicWorkspace $state "$state\hobl_data" $jdk } 'disjoint'
+    MustFail { Get-PetclinicWorkspace $state $project $project } 'disjoint'
+    MustFail { Get-PetclinicWorkspace "$state\..\state" $project $jdk } 'canonical'
+    $null = New-Item -ItemType Directory -Path "$scratch\empty-state"
+    MustFail { Get-PetclinicWorkspace "$scratch\empty-state" $project $jdk } 'does not exist'
+
     # A fake executable is a PowerShell function, never a Java/Maven binary.
     # Module-local mocks cannot escape into the scenario run or another process.
     & $module {
@@ -138,6 +158,8 @@ try {
     $workload = $assignment.Right.Expression.ScriptBlock.GetScriptBlock()
     $scriptDrive = Join-Path $scratch 'workload'
     $data = Join-Path $scriptDrive 'hobl_data'
+    $dataRoot = $data
+    $mavenRepository = Join-Path $scriptDrive 'temp\m2-spring-petclinic'
     $null = New-Item -ItemType Directory -Path $data
     $logSuffix = 'arm64'
     $logFile = Join-Path $data 'run.log'
@@ -177,8 +199,11 @@ try {
 
     $run = Get-Content "$resources\spring_petclinic_run.ps1" -Raw
     Assert (([regex]::Matches($run, 'Measure-Command\s*\{')).Count -eq 2) 'Only package/test may be timed'
-    Assert ($run.Contains('@mavenOptions -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" "-DskipTests" package')) 'Package goal or skip semantics changed'
-    Assert ($run.Contains('@mavenOptions -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" test')) 'Full test goal changed'
+    Assert ($run.Contains('@mavenOptions -o "-Dmaven.repo.local=$mavenRepository" "-DskipTests" package')) 'Package goal or skip semantics changed'
+    Assert ($run.Contains('@mavenOptions -o "-Dmaven.repo.local=$mavenRepository" test')) 'Full test goal changed'
+    Assert ($run.Contains('$mavenRepository = "$scriptDrive\temp\m2-spring-petclinic"')) 'Default Maven cache changed'
+    Assert ($run.Contains('$projectRoot = "$scriptDrive\spring-petclinic"')) 'Default checkout changed'
+    Assert ($run.Contains('if ($explicitWorkspace -or $mavenMode -eq ''experimental-mvnd'')')) 'Both explicit arms must source-check before Maven'
     Assert ($run.Contains('$scenarioRuntime = [math]::Round($buildTime + $testTime, 2)')) 'CSV timing definition changed'
     Write-Output "PASS: $checks source/route/scoped-stop/restoration assertions; NO Java/Maven/network/performance execution."
 } finally {

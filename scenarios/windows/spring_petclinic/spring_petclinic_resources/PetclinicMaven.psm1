@@ -2,6 +2,66 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 # Source-only opt-in: the operator supplies the SDK. No install or download here.
+function Resolve-PetclinicInputDirectory {
+    param([string]$Path)
+    if ($Path -notmatch '^[A-Za-z]:\\[A-Za-z0-9 _./\\-]+$' -or
+        -not [IO.Path]::IsPathFullyQualified($Path)) {
+        throw " ERROR - Expected an absolute, shell-safe local directory: $Path"
+    }
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($full.Length -le 3 -or $full -ine $Path.TrimEnd('\')) {
+        throw " ERROR - Expected a canonical non-root directory: $Path"
+    }
+    $item = Get-Item -LiteralPath $full -ErrorAction Stop
+    if (-not $item.PSIsContainer) { throw " ERROR - Expected an existing directory: $Path" }
+    for ($parent = $item; $null -ne $parent; $parent = $parent.Parent) {
+        if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw " ERROR - Linked input ancestry is unsupported: $Path"
+        }
+    }
+    return $full
+}
+
+function Assert-PetclinicJavaHome {
+    param([string]$JavaHome)
+    $release = Get-Content -LiteralPath (Join-Path $JavaHome 'release') -Raw -ErrorAction Stop
+    foreach ($line in @('IMPLEMENTOR="Microsoft"', 'OS_ARCH="aarch64"',
+        'JAVA_RUNTIME_VERSION="25.0.5.0.2+1-LTS"')) {
+        if (($release -split '\r?\n') -cnotcontains $line) {
+            throw " ERROR - Experimental/explicit-workspace mode requires Microsoft ARM64 JDK 25.0.5.0.2+1-LTS."
+        }
+    }
+    if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+        throw " ERROR - Experimental/explicit-workspace mode is Windows ARM64 only."
+    }
+}
+
+function Get-PetclinicWorkspace {
+    param([string]$WorkspaceRoot, [string]$ProjectRoot, [string]$JavaHome)
+    # All-or-none admission: a partial override must never fall back to a
+    # drive-root application checkout or machine-wide JDK discovery.
+    $roots = @(
+        (Resolve-PetclinicInputDirectory $WorkspaceRoot)
+        (Resolve-PetclinicInputDirectory $ProjectRoot)
+        (Resolve-PetclinicInputDirectory $JavaHome)
+    )
+    for ($i = 0; $i -lt $roots.Count; $i++) {
+        for ($j = $i + 1; $j -lt $roots.Count; $j++) {
+            if ($roots[$i] -ieq $roots[$j] -or
+                $roots[$i].StartsWith($roots[$j] + '\', [StringComparison]::OrdinalIgnoreCase) -or
+                $roots[$j].StartsWith($roots[$i] + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                throw " ERROR - WorkspaceRoot, ProjectRoot and JavaHome must be disjoint."
+            }
+        }
+    }
+    Assert-PetclinicJavaHome $roots[2]
+    return @{
+        Root = $roots[0]; Project = $roots[1]; Java = $roots[2]
+        Data = Resolve-PetclinicInputDirectory (Join-Path $roots[0] 'hobl_data')
+        Repository = Resolve-PetclinicInputDirectory (Join-Path $roots[0] 'temp\m2-spring-petclinic')
+    }
+}
+
 function Assert-PetclinicMvndHome {
     param([string]$Home, [string]$JavaHome)
     if (-not [IO.Path]::IsPathFullyQualified($Home) -or
@@ -41,16 +101,7 @@ function Assert-PetclinicMvndHome {
         Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
         throw " ERROR - Linked SDK members are unsupported."
     }
-    $release = Get-Content -LiteralPath (Join-Path $JavaHome 'release') -Raw
-    foreach ($line in @('IMPLEMENTOR="Microsoft"', 'OS_ARCH="aarch64"',
-        'JAVA_RUNTIME_VERSION="25.0.5.0.2+1-LTS"')) {
-        if (($release -split '\r?\n') -cnotcontains $line) {
-            throw " ERROR - Experimental mode requires Microsoft ARM64 JDK 25.0.5.0.2+1-LTS."
-        }
-    }
-    if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
-        throw " ERROR - Experimental mode is Windows ARM64 only."
-    }
+    Assert-PetclinicJavaHome $JavaHome
     return $Home
 }
 
@@ -103,4 +154,4 @@ function Invoke-PetclinicMvndScope {
     }
 }
 
-Export-ModuleMember -Function Assert-PetclinicMvndHome, New-PetclinicMavenRoute, Invoke-PetclinicMvndScope
+Export-ModuleMember -Function Get-PetclinicWorkspace, Assert-PetclinicMvndHome, New-PetclinicMavenRoute, Invoke-PetclinicMvndScope

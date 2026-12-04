@@ -139,3 +139,24 @@ python -B -m unittest discover -s .\scenarios\windows\spring_petclinic\tests -p 
 These are source/route/mock tests, not evidence of performance or a live daemon.
 See [the candidate-bound lab protocol](VALIDATION.md) before allocating a
 performance run.
+
+### Explicit private workspace (run script only)
+
+For a controlled standalone comparison, pass **all three** optional run-script
+parameters: `-workspaceRoot`, `-projectRoot`, `-javaHome`. They must be existing,
+canonical, nonlinked, pairwise-disjoint local directories. The workspace must
+already contain `hobl_data` and `temp\m2-spring-petclinic`; the latter is the
+common prepared dependency cache. No directories, tools or dependencies are
+provisioned by this admission path.
+
+Both arms then use the same explicit project, cache and Microsoft ARM64 JDK
+`25.0.5.0.2+1-LTS`, and reject a non-pinned or dirty Petclinic checkout before
+Maven. Logs, trace and private daemon registries stay under that workspace's
+`hobl_data` (a custom `-logFile` must be directly there too). A partial override
+fails; it never falls back to the script drive's checkout or discovered JDK.
+Keep the project outside the state workspace, for example sibling `state` and
+`project` directories under one qualification allocation.
+
+With none of these parameters, the original HOBL drive-derived paths and JDK
+discovery remain unchanged. Prep and the Python scenario contract are unchanged
+by these standalone-only inputs; no new prep-version change is required.

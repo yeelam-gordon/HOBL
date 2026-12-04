@@ -40,6 +40,13 @@ mode, in separate unelevated processes, saving results before the next call.
 Do not use the generated timing numbers as performance evidence at this stage.
 `$run` must be the deployed script from the pinned PR head; `$sdk` is the supplied
 SDK root; `$evidence` is a fresh directory outside the application tree.
+For a private qualification allocation, supply the same three inputs to both
+arms. `$state`, `$project` and `$jdk` must be existing, canonical, nonlinked and
+pairwise-disjoint local directories. `$state\hobl_data` and
+`$state\temp\m2-spring-petclinic` must already exist and the latter must contain
+the prepared common dependency cache. Do not point `$project` at a user's dirty
+application checkout. A partial override is rejected, with no drive-root
+fallback. These inputs affect neither the original default HOBL paths nor prep.
 
 ```powershell
 # Confirm the token before launching any Java/Maven action:
@@ -47,11 +54,12 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (([Security.Principal.WindowsPrincipal]$identity).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Unelevated token required' }
 
-pwsh -NoLogo -NoProfile -File $run -mavenMode originalwrapper
+$common = @('-workspaceRoot', $state, '-projectRoot', $project, '-javaHome', $jdk)
+pwsh -NoLogo -NoProfile -File $run @common -mavenMode originalwrapper
 if ($LASTEXITCODE) { throw 'Wrapper functional proof failed' }
 # Archive the files listed below into $evidence\functional-A before continuing.
 
-pwsh -NoLogo -NoProfile -File $run -mavenMode experimental-mvnd -mvndHome $sdk
+pwsh -NoLogo -NoProfile -File $run @common -mavenMode experimental-mvnd -mvndHome $sdk
 if ($LASTEXITCODE) { throw 'Daemon functional proof failed' }
 # Archive into $evidence\functional-B; independently verify normal daemon exit.
 ```
