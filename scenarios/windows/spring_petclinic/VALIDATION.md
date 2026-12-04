@@ -1,9 +1,102 @@
-# Candidate-bound lab protocol (not executed)
+# Local qualification and validation protocol
 
-**No confirmed benefit; draft experimental route only.** This protocol qualifies
-the checked-in HOBL mode, not the separate R2 harness. R2's failed stability gate
-cannot be repaired by publishing these scripts. Do not pool R1/R2 or choose
-favorable loops.
+## Accepted local result: 2026-12-04
+
+One Windows ARM64 local cohort of the exact PR resource route passed independent
+retained-evidence audit: **7,875 checks, zero unresolved issues**. The median
+`scenario_runtime` was **38.78 s wrapper / 31.00 s mvnd: 7.78 s (20.1%) lower**.
+All five scored pairs favored mvnd. This accepts the local cohort only, not a
+universal speedup, whole-job/cold-install improvement, or default workload change.
+
+### Source and tool identity
+
+| Input | Measured identity |
+|---|---|
+| HOBL PR source | `7676bd9c412a0d0a5e56dba8702d1a1df5576394` |
+| Production resource Git tree | `79aeb1cc78186505e32f8cf8d85ef0b3dcbb37b3` |
+| `spring_petclinic_run.ps1` SHA-256 | `4DDEB54F5948441EA973ECB0B1405C6F2C988EA301B5B96145919C4A26C167D7` |
+| `PetclinicMaven.psm1` SHA-256 | `5724FAD08D62B6585AA99D2821928754C722089EF7C885A0D1F1C35605C0D71E` |
+| Unchanged Petclinic source/POM | `6feeae0f13e0e258eedc99832416b42bb13779b1` |
+| Common JDK | Microsoft native ARM64 `25.0.5.0.2+1-LTS` |
+| A | Original `mvnw.cmd`, Maven `3.9.11`; no mvnd invocation |
+| B | mvnd `1.0.3`, bundled Maven `3.9.11`, JVM client, experimental ARM64 JNI supplement |
+| Native JNI SHA-256 | `728F9A0F7A8A74D15C6DE37DBE32A73CF8013605D2E881098692E1C88A0F4C2D` |
+
+Archive, supplement, inventory, license and provenance pins are in
+[README.md](README.md#prepare-the-sdk-outside-the-application-tree).
+This evidence update changes documentation/numeric data only; measured
+production resource bytes remain unchanged.
+
+### All five scored pairs
+
+A = `originalwrapper`; B = explicitly selected `experimental-mvnd`.
+Seconds below come from the actual resource's two-decimal HOBL CSV, not an outer
+PowerShell stopwatch. [Numeric CSV](results/windows-arm64-local-2026-12-04.csv)
+also includes every build/test phase value.
+
+| Pair | Order | A scenario (s) | B scenario (s) | A minus B (s) |
+|---|---|---:|---:|---:|
+| 1 | AB | 39.66 | 31.47 | 8.19 |
+| 2 | BA | 38.95 | 32.26 | 6.69 |
+| 3 | AB | 38.71 | 31.00 | 7.71 |
+| 4 | BA | 38.78 | 30.60 | 8.18 |
+| 5 | AB | 38.37 | 30.18 | 8.19 |
+
+| Median metric | A wrapper (s) | B mvnd (s) |
+|---|---:|---:|
+| Build: offline `package -DskipTests` | 12.34 | 10.24 |
+| Full offline `test` | 26.53 | 20.76 |
+| `scenario_runtime` | 38.78 | 31.00 |
+
+Each scenario value is the resource's sum of rounded build/test times; its
+median is **not the sum of the two phase medians**. Reduction is
+`100 * (38.78 - 31.00) / 38.78 = 20.06188757%`, displayed as **20.1% lower
+elapsed time** (point estimate from rounded inputs, not a throughput increase).
+Per-arm spread `100 * (max - min) / median` was **3.3265% A / 6.7097% B**;
+both pass the fixed **10%** gate. No functional/preparation timings or older
+cohorts are included in these five pairs.
+
+### Actual boundaries and audit scope
+
+- Both arms used the same pinned clean project, JDK, prepared private dependency
+  cache and controlled home/temp/settings, with unelevated resource processes.
+- Each B invocation created a fresh registry/daemon. Untimed `clean` starts and
+  primes it; only offline package and full test are timed. Normal private stop
+  is outside the timers. There is no separate per-invocation full warm-up build.
+  Setup, online verification/SBOM, report generation and outer process startup
+  are not part of `scenario_runtime`.
+- Twelve resource PowerShell invocations comprised **two unscored functional**
+  invocations and **ten scored** invocations. The complete finite ledger was
+  **57 Maven clients**: 18 wrapper workload, 18 mvnd workload, six resource stops,
+  two online verifies, one online stop and twelve stock JaCoCo reports.
+  Thus seven normal stops include untimed qualification, not just scored loops.
+- Independent retained-artifact audit covered **14 JARs, 14 JaCoCo execution
+  files, 210 report XML files, 770 compiled binaries and 3,382 hash receipts**.
+  Test/coverage/class/dependency semantics were checked; the online full-SBOM
+  and offline archives intentionally differ by SBOM and associated manifest
+  attributes. Raw archives, reports, traces, receipts, paths and environment
+  records are retained privately, not published here.
+- Confidence is **HIGH locally** for numerics, fidelity and exact payload
+  identity. Cleanup/restoration is **MEDIUM**: historical execution/ownership/
+  restoration receipts are corroborated by current absence, not an independent
+  live observation of every transition or universal descendant containment.
+
+**Still draft:** no full CI/hosted-transport failure/teardown qualification,
+macOS/cloud/physical-DUT generalization, or abrupt-cancellation proof.
+The result evaluates the whole selected tool route, not pure compiler or shell
+causality. Earlier private R1/R2 cohorts remain separate and unpooled; their
+different daemon lifetime is not evidence for this route.
+
+This is a Windows before/after result, **not an OS advantage or Windows-versus-Mac
+comparison**. mvnd also supports macOS. A fair optimized-platform comparison
+would use mvnd on both Windows and Mac and ordinary Maven baselines on both,
+not Windows mvnd versus Mac wrapper. Full-HOBL Mac benefit and the platform gap
+are unknown; no assumption is made that Mac benefits less.
+
+## Reproduction protocol and remaining qualification
+
+The protocol below describes the boundaries and future independently allocated
+checks; it does not request another benchmark or imply missing coverage passed.
 
 ## 1. Identity and prerequisites
 
@@ -97,6 +190,6 @@ regardless of favorable direction or median. Report cold setup/clean/stop
 separately; do not add them selectively to one arm's timed scenario metric.
 Stop and retain failures rather than launch a replacement cohort.
 
-No performance result is presently available for this PR payload. Windows
-local results would not establish macOS benefit, physical-DUT generality,
-pure compiler/PowerShell attribution, or full CI parity.
+The accepted result above is one local Windows ARM64 cohort. It does not
+establish macOS/cloud benefit, physical-DUT generality, pure compiler/PowerShell
+attribution, or full CI/hosted lifecycle parity.

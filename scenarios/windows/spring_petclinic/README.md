@@ -39,10 +39,12 @@ git checkout 6feeae0f13e0e258eedc99832416b42bb13779b1
 
 ## Experimental Windows ARM64 Maven Daemon route
 
-**Benefit is unconfirmed.** The separate Windows R2 experiment failed its fixed
-10% stability gate (baseline/candidate spreads 41.456% / 33.234%). Its descriptive
-timings are **not measurements of these scripts**. Do not use this mode as a
-replacement for the default workload or as an accepted HOBL score.
+**One independently audited Windows ARM64 local cohort observed 20.1% lower
+median timed package-plus-test runtime** (38.78 s wrapper / 31.00 s mvnd).
+All five pairs favored the opt-in route; per-arm spreads of 3.3265% / 6.7097%
+passed the predeclared 10% gate. This is a local result, not a universal speed
+guarantee, a whole-job/cold-install gain, or a replacement for the default HOBL
+workload. See [all paired data, source identity and limits](VALIDATION.md).
 
 `spring_petclinic:maven_mode=originalwrapper` remains the default. The opt-in
 `experimental-mvnd` mode uses an **operator-provided**, checksum-validated Maven
@@ -101,7 +103,8 @@ configures firewall rules: **never run it wholesale on a shared/personal host**.
 ### Exact workload and boundaries
 
 Each of the default five run-script invocations creates a new, dedicated daemon
-registry under the script drive's `hobl_data`. Untimed `clean` starts/primes that
+registry under `hobl_data` (the explicit workspace's directory when supplied).
+Untimed `clean` starts/primes that
 daemon. `Measure-Command` still encloses only offline `package -DskipTests`
 (including main and test compilation), then offline full `test`. The Maven
 repository path, Petclinic source/POM, test/coverage selection and existing
@@ -115,13 +118,15 @@ exception, using only this registry. Foreign daemon registries are not stopped;
 the three MVND routing environment variables are restored. Registries/logs are
 retained for diagnosis. Do not run competing scenarios on the same DUT.
 
-**Not R2-equivalent:** R2 kept one daemon across context checks, online verify,
-an untimed full warm-up, and five paired samples under a private launcher and
-controlled settings/home/temp. This integration uses HOBL's existing shell,
-settings and cache, with a new daemon for every loop. No R2 percentage transfers.
-No live lifecycle, forced-cancellation, physical DUT, macOS benefit, CI parity,
-or new performance cohort has been validated for this integration. Abrupt process
-termination can bypass `finally`; before another run, inspect the logged
+The accepted local cohort invoked this exact per-loop resource route, with a
+common explicit project/JDK/cache and controlled settings/home/temp. Earlier
+private-harness cohorts with different daemon lifetimes are not pooled or used
+as proof. Numeric/fidelity/exact-payload confidence is high locally;
+cleanup/restoration confidence is medium, based on historical receipts
+corroborated by current absence checks. CI, macOS, cloud, physical DUT, abrupt
+cancellation and full hosted-transport failure/teardown paths remain unqualified.
+The PR remains a draft. Abrupt process termination can bypass `finally`;
+before another run, inspect the logged
 registry and use the same SDK/JDK with `MVND_CLIENT=jvm`,
 `MVND_DAEMON_STORAGE=<that exact registry>` and
 `mvnd.cmd --serial -Djava.home=<same JDK> -Dmvnd.daemonStorage=<that exact registry> --stop`.
@@ -168,3 +173,15 @@ Keep the project outside the state workspace, for example sibling `state` and
 With none of these parameters, the original HOBL drive-derived paths and JDK
 discovery remain unchanged. Prep and the Python scenario contract are unchanged
 by these standalone-only inputs; no new prep-version change is required.
+
+For the resource script, explicitly select the candidate; omitting the flag
+still runs the wrapper. All variables below are operator-provided existing
+paths satisfying the admissions above:
+
+```powershell
+$common = @('-workspaceRoot', $state, '-projectRoot', $project, '-javaHome', $jdk)
+pwsh -NoLogo -NoProfile -File $run @common -mavenMode originalwrapper
+if ($LASTEXITCODE) { throw 'Wrapper run failed' }
+pwsh -NoLogo -NoProfile -File $run @common -mavenMode experimental-mvnd -mvndHome $sdk
+if ($LASTEXITCODE) { throw 'Experimental run failed' }
+```
