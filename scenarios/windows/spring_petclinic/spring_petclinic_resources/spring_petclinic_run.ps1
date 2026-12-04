@@ -3,7 +3,9 @@
 
 param(
     [string]$logFile = "",
-    [string]$startTime = (Get-Date).ToString("o")
+    [string]$startTime = (Get-Date).ToString("o"),
+    [ValidateSet('originalwrapper', 'experimental-mvnd')][string]$mavenMode = 'originalwrapper',
+    [string]$mvndHome = ""
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
@@ -118,6 +120,24 @@ if ($javaHome -and (Test-Path $javaHome)) {
 
 Set-Location "$scriptDrive\spring-petclinic"
 
+if ($mavenMode -eq 'experimental-mvnd') {
+    $sourceHead = git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $sourceHead -ne '6feeae0f13e0e258eedc99832416b42bb13779b1') {
+        throw " ERROR - Experimental mode requires the pinned Petclinic checkout."
+    }
+    $sourceChanges = git status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $sourceChanges) {
+        throw " ERROR - Experimental mode requires an unchanged Petclinic checkout."
+    }
+}
+Import-Module "$PSScriptRoot\PetclinicMaven.psm1" -Force
+$route = New-PetclinicMavenRoute -Mode $mavenMode -Home $mvndHome -JavaHome $javaHome -StorageParent "$scriptDrive\hobl_data"
+$mavenCommand = $route.Command
+$mavenOptions = $route.Options
+"Maven mode: $mavenMode; daemon storage: $($route.Storage)" | log
+
+# Preserve the same three commands and Measure-Command boundaries in both modes.
+$workload = {
 # ============================================================================
 # Clean phase (not timed)
 # ============================================================================
@@ -129,8 +149,8 @@ Set-Location "$scriptDrive\spring-petclinic"
 "-- spring_petclinic clean started" | log
 $mavenCleanLog = "$scriptDrive\hobl_data\spring_petclinic_maven_clean_$($logSuffix.ToLower()).log"
 "-- Maven clean output: $mavenCleanLog" | log
-.\mvnw.cmd "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" clean *> $mavenCleanLog
-check($lastexitcode)
+& $mavenCommand @mavenOptions "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" clean *> $mavenCleanLog
+if ($LASTEXITCODE -ne 0) { throw " ERROR - Maven clean failed. See $mavenCleanLog" }
 "-- spring_petclinic clean completed" | log
 
 # ============================================================================
@@ -144,11 +164,11 @@ $mavenBuildLog = "$scriptDrive\hobl_data\spring_petclinic_maven_build_$($logSuff
 "-- Maven build output: $mavenBuildLog" | log
 
 $buildDuration = Measure-Command {
-    .\mvnw.cmd -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" "-DskipTests" package *> $mavenBuildLog
+    & $mavenCommand @mavenOptions -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" "-DskipTests" package *> $mavenBuildLog
 }
 if ($LASTEXITCODE -ne 0) {
     " ERROR - Offline build failed. See $mavenBuildLog for Maven output. Ensure prep completed online and populated $scriptDrive\temp\m2-spring-petclinic" | log
-    Exit 1
+    throw " ERROR - Offline build failed."
 }
 
 $buildTime = [math]::Round($buildDuration.TotalSeconds, 2)
@@ -165,11 +185,11 @@ $mavenTestLog = "$scriptDrive\hobl_data\spring_petclinic_maven_test_$($logSuffix
 "-- Maven test output: $mavenTestLog" | log
 
 $testDuration = Measure-Command {
-    .\mvnw.cmd -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" test *> $mavenTestLog
+    & $mavenCommand @mavenOptions -o "-Dmaven.repo.local=$scriptDrive\temp\m2-spring-petclinic" test *> $mavenTestLog
 }
 if ($LASTEXITCODE -ne 0) {
     " ERROR - Offline test failed. See $mavenTestLog for Maven output. Ensure prep completed online and populated $scriptDrive\temp\m2-spring-petclinic" | log
-    Exit 1
+    throw " ERROR - Offline test failed."
 }
 Write-RunPhaseMarker "phase.run_test.end"
 Write-RunPhaseMarker "phase.run_results.start"
@@ -220,5 +240,16 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
 Add-Content -Path $timeTraceFile -Value $traceContent -Encoding UTF8
 
 Write-RunPhaseMarker "phase.run_results.end"
+}
 
+try {
+    if ($mavenMode -eq 'experimental-mvnd') {
+        Invoke-PetclinicMvndScope -Route $route -Workload $workload -StopLog "$scriptDrive\hobl_data\spring_petclinic_mvnd_stop.log"
+    } else {
+        & $workload
+    }
+} catch {
+    " ERROR - $($_.Exception.Message)" | log
+    Exit 1
+}
 Exit 0

@@ -36,3 +36,106 @@ git checkout 6feeae0f13e0e258eedc99832416b42bb13779b1
 
 - The `package`/`test` phases run offline (`-o`) against the pre-populated cache.
 - Default: 5 loops (build + test each loop). Works on x64 and ARM64.
+
+## Experimental Windows ARM64 Maven Daemon route
+
+**Benefit is unconfirmed.** The separate Windows R2 experiment failed its fixed
+10% stability gate (baseline/candidate spreads 41.456% / 33.234%). Its descriptive
+timings are **not measurements of these scripts**. Do not use this mode as a
+replacement for the default workload or as an accepted HOBL score.
+
+`spring_petclinic:maven_mode=originalwrapper` remains the default. The opt-in
+`experimental-mvnd` mode uses an **operator-provided**, checksum-validated Maven
+Daemon 1.0.3 SDK (bundled Maven 3.9.11), with an **unreleased experimental ARM64
+JNI supplement**, using the JVM client, not the SDK's x64 native client.
+This is not an official released Windows ARM64 mvnd distribution.
+Microsoft ARM64 JDK runtime `25.0.5.0.2+1-LTS` must already be installed in the
+Microsoft JDK directory discovered by the existing script. The mode fails if
+the selected JDK differs; it does not install or substitute this runtime.
+
+### Prepare the SDK outside the application tree
+
+On a dedicated Windows ARM64 DUT, extract the official
+[1.0.3 windows-amd64 ZIP](https://github.com/apache/maven-mvnd/releases/download/1.0.3/maven-mvnd-1.0.3-windows-amd64.zip)
+only after checking its SHA-256:
+`EFE788E475F8433E855AC05F92E129DC3790517B58002620BA4DD8D264DCD511`.
+Keep its original license and notice.
+
+The already-public supplement is pinned to commit
+[`7cb61198c8d3f3c015ed93dd07afd8f0656dc9dd`](https://github.com/yeelam-gordon/spring-petclinic/tree/7cb61198c8d3f3c015ed93dd07afd8f0656dc9dd/Generated%20Files/java-arm-build-optimization/experiments/hobl-maven3911-windows-hosted-screen-isolated-r3/windows-arm64-jvm).
+From that directory:
+
+1. Replace only `mvn/lib/mvnd/mvnd-native-1.0.3.jar` in the extracted SDK.
+   The replacement SHA-256 is
+   `497B71816749A6260062DCAFCE51D9BD0815D019952F3D821ECB6193F71A5768`.
+2. Place `SHA256SUMS.json` and
+   `LOCAL-UNRELEASED-ARM64-JVM-SUPPLEMENT.txt` at the SDK root.
+   The inventory SHA-256 is
+   `0D79A9F4F4656A33AC63DD2D44EAC0AD3F9B19FA0AD9F0810973D32F82B8BAAD`.
+   Prep and run verify that inventory's hash, every listed file hash and the
+   exact file set. Do not add logs or provenance files inside the SDK.
+3. Retain the supplement's `LICENSE.txt`, `NOTICE.txt`, `provenance.json`,
+   `mvndnative.c` and `mvndnative.h` alongside, **outside** the SDK.
+   The native DLL inside the replacement JAR is ARM64/AA64, SHA-256
+   `728F9A0F7A8A74D15C6DE37DBE32A73CF8013605D2E881098692E1C88A0F4C2D`.
+
+No binary is redistributed by this change; no download or installation occurs
+in the run script. Do not modify a shared SDK.
+
+Set these Windows HOBL profile parameters (use your actual local SDK path):
+
+```ini
+[spring_petclinic]
+loops = 5
+maven_mode = experimental-mvnd
+mvnd_home = R:\provided-tools\maven-mvnd-1.0.3-windows-amd64
+```
+
+Prep version is 9; mode-specific prep markers prevent wrapper prep from satisfying
+experimental prep. Existing online wrapper cache population/verification is
+unchanged. Experimental prep additionally validates the supplied SDK and JDK
+and checks out the pinned Petclinic commit from the correct working directory;
+it refuses a dirty existing checkout. Normal prep still installs packages and
+configures firewall rules: **never run it wholesale on a shared/personal host**.
+
+### Exact workload and boundaries
+
+Each of the default five run-script invocations creates a new, dedicated daemon
+registry under the script drive's `hobl_data`. Untimed `clean` starts/primes that
+daemon. `Measure-Command` still encloses only offline `package -DskipTests`
+(including main and test compilation), then offline full `test`. The Maven
+repository path, Petclinic source/POM, test/coverage selection and existing
+artifact/CSV keys are unchanged. `scenario_runtime` remains the sum of rounded
+build and test wall times, **not** end-to-end cold-start time.
+
+SDK/JDK/source admission, online prep, daemon startup during clean, and normal
+private `--stop` are outside the two timers. No separate warm-up build is added.
+The daemon is stopped in `finally` on normal completion or a PowerShell workload
+exception, using only this registry. Foreign daemon registries are not stopped;
+the three MVND routing environment variables are restored. Registries/logs are
+retained for diagnosis. Do not run competing scenarios on the same DUT.
+
+**Not R2-equivalent:** R2 kept one daemon across context checks, online verify,
+an untimed full warm-up, and five paired samples under a private launcher and
+controlled settings/home/temp. This integration uses HOBL's existing shell,
+settings and cache, with a new daemon for every loop. No R2 percentage transfers.
+No live lifecycle, forced-cancellation, physical DUT, macOS benefit, CI parity,
+or new performance cohort has been validated for this integration. Abrupt process
+termination can bypass `finally`; before another run, inspect the logged
+registry and use the same SDK/JDK with `MVND_CLIENT=jvm`,
+`MVND_DAEMON_STORAGE=<that exact registry>` and
+`mvnd.cmd --serial -Djava.home=<same JDK> -Dmvnd.daemonStorage=<that exact registry> --stop`.
+Do not kill Java processes by name or remove a registry while its daemon is live.
+
+### Source-only validation (safe without Java/Maven)
+
+From the HOBL checkout:
+
+```powershell
+pwsh -NoLogo -NoProfile -File .\scenarios\windows\spring_petclinic\tests\Test-PetclinicMaven.ps1
+python -B -m unittest discover -s .\scenarios\windows\spring_petclinic\tests -p test_scenario.py -v
+```
+
+These are source/route/mock tests, not evidence of performance or a live daemon.
+See [the candidate-bound lab protocol](VALIDATION.md) before allocating a
+performance run.

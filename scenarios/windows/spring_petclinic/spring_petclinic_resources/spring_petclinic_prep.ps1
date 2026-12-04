@@ -2,7 +2,9 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 param(
-    [string]$logFile = ""
+    [string]$logFile = "",
+    [ValidateSet('originalwrapper', 'experimental-mvnd')][string]$mavenMode = 'originalwrapper',
+    [string]$mvndHome = ""
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
@@ -97,6 +99,11 @@ $Env:Path = "$Env:JAVA_HOME\bin;" + $Env:Path
 "-- Verifying Java version" | log
 java -version 2>&1 | log
 
+if ($mavenMode -eq 'experimental-mvnd') {
+    Import-Module "$PSScriptRoot\PetclinicMaven.psm1" -Force
+    $null = Assert-PetclinicMvndHome -Home $mvndHome -JavaHome $javaHome
+}
+
 "-- Configuring Windows Firewall for Java" | log
 $javaExe = "$Env:JAVA_HOME\bin\java.exe"
 if (Test-Path $javaExe) {
@@ -118,9 +125,23 @@ if (Test-Path $javaExe) {
 
 "-- Cloning git repo" | log
 Set-Location "$scriptDrive\"
-git clone https://github.com/spring-projects/spring-petclinic.git
+if ($mavenMode -eq 'experimental-mvnd') {
+    if (-not (Test-Path "$scriptDrive\spring-petclinic")) {
+        git clone https://github.com/spring-projects/spring-petclinic.git
+        check($LASTEXITCODE)
+    }
+    # The original prep checks out in the drive root. Do not inherit that in
+    # the opt-in route; leave the default prep behavior outside this experiment.
+    Set-Location "$scriptDrive\spring-petclinic"
+    $changes = git status --porcelain
+    check($LASTEXITCODE)
+    if ($changes) { throw " ERROR - Experimental prep requires a clean Petclinic checkout." }
+} else {
+    git clone https://github.com/spring-projects/spring-petclinic.git
+}
 "-- Checking out a specific version of spring pet clinic to ensure consistent version" | log
 git checkout 6feeae0f13e0e258eedc99832416b42bb13779b1
+if ($mavenMode -eq 'experimental-mvnd') { check($LASTEXITCODE) }
 
 "-- Setting up Maven local repository" | log
 if (Test-Path "$scriptDrive\temp\m2-spring-petclinic") {
