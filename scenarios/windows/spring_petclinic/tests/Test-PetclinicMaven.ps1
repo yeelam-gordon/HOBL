@@ -231,7 +231,7 @@ try {
     Assert ($run.Contains('@mavenOptions -o "-Dmaven.repo.local=$mavenRepository" test')) 'Full test goal changed'
     Assert ($run.Contains('$mavenRepository = "$scriptDrive\temp\m2-spring-petclinic"')) 'Default Maven cache changed'
     Assert ($run.Contains('$projectRoot = "$scriptDrive\spring-petclinic"')) 'Default checkout changed'
-    Assert ($run.Contains('if ($explicitWorkspace -or $mavenMode -eq ''experimental-mvnd'')')) 'Both explicit arms must source-check before Maven'
+    Assert ($run -notmatch '(?im)^\s*(?:\$\w+\s*=\s*)?git(?:\.exe)?\s') 'Checkout preparation and validation belong outside the runner'
     Assert ($run.Contains('$scenarioRuntime = [math]::Round($buildTime + $testTime, 2)')) 'CSV timing definition changed'
     Write-Output "PASS: $checks source/route/scoped-stop/restoration assertions; NO Java/Maven/network/performance execution."
 } finally {

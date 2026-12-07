@@ -24,8 +24,9 @@ universal speedup, whole-job/cold-install improvement, or default workload chang
 
 Archive, supplement, inventory, license and provenance pins are in
 [README.md](README.md#prepare-the-sdk-outside-the-application-tree).
-This evidence update changes documentation/numeric data only; measured
-production resource bytes remain unchanged.
+The measured commit is recorded above. Its runner checked Git state before
+the timers; the current runner leaves that verification to preparation or the
+standalone caller. The current runner has not been timed again.
 
 ### All five scored pairs
 

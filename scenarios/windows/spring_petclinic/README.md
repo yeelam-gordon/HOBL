@@ -111,15 +111,17 @@ repository path, Petclinic source/POM, test/coverage selection and existing
 artifact/CSV keys are unchanged. `scenario_runtime` remains the sum of rounded
 build and test wall times, **not** end-to-end cold-start time.
 
-SDK/JDK/source admission, online prep, daemon startup during clean, and normal
+SDK/JDK admission, source preparation, online prep, daemon startup during clean, and normal
 private `--stop` are outside the two timers. No separate warm-up build is added.
 The daemon is stopped in `finally` on normal completion or a PowerShell workload
 exception, using only this registry. Foreign daemon registries are not stopped;
 the three MVND routing environment variables are restored. Registries/logs are
 retained for diagnosis. Do not run competing scenarios on the same DUT.
 
-The accepted local cohort invoked this exact per-loop resource route, with a
-common explicit project/JDK/cache and controlled settings/home/temp. Earlier
+The accepted local cohort used the per-loop route at the commit linked in
+[VALIDATION.md](VALIDATION.md), with a common project/JDK/cache and controlled
+settings/home/temp. The measured runner included pre-timing Git checks that
+now belong to the caller; the revised runner has not been timed again. Earlier
 private-harness cohorts with different daemon lifetimes are not pooled or used
 as proof. Numeric/fidelity/exact-payload confidence is high locally;
 cleanup/restoration confidence is medium, based on historical receipts
@@ -163,8 +165,9 @@ common prepared dependency cache. No directories, tools or dependencies are
 provisioned by this admission path.
 
 Both arms then use the same explicit project, cache and Microsoft ARM64 JDK
-`25.0.5.0.2+1-LTS`, and reject a non-pinned or dirty Petclinic checkout before
-Maven. Logs, trace and private daemon registries stay under that workspace's
+`25.0.5.0.2+1-LTS`. Before invoking either mode, the caller must prepare and
+verify the clean, pinned checkout as described in [VALIDATION.md](VALIDATION.md).
+The runner does not perform Git operations. Logs, trace and private daemon registries stay under that workspace's
 `hobl_data` (a custom `-logFile` must be directly there too). A partial override
 fails; it never falls back to the script drive's checkout or discovered JDK.
 Keep the project outside the state workspace, for example sibling `state` and

@@ -139,16 +139,6 @@ if ($javaHome -and (Test-Path $javaHome)) {
 
 Set-Location -LiteralPath $projectRoot -ErrorAction Stop
 
-if ($explicitWorkspace -or $mavenMode -eq 'experimental-mvnd') {
-    $sourceHead = git rev-parse HEAD
-    if ($LASTEXITCODE -ne 0 -or $sourceHead -ne '6feeae0f13e0e258eedc99832416b42bb13779b1') {
-        throw " ERROR - Experimental/explicit-workspace mode requires the pinned Petclinic checkout."
-    }
-    $sourceChanges = git status --porcelain
-    if ($LASTEXITCODE -ne 0 -or $sourceChanges) {
-        throw " ERROR - Experimental/explicit-workspace mode requires an unchanged Petclinic checkout."
-    }
-}
 $route = New-PetclinicMavenRoute -Mode $mavenMode -Home $mvndHome -JavaHome $javaHome -StorageParent $dataRoot
 $mavenCommand = $route.Command
 $mavenOptions = $route.Options
