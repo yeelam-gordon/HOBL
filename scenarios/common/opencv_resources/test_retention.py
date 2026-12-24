@@ -114,7 +114,8 @@ class RetentionTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('cmake'), 'CMake required')
     def test_reservation_refuses_full_workspace_without_touching_existing_trees(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / 'Bench [ARM]'
+            root.mkdir()
             script = root / 'reserve.cmake'
             script.write_text('cmake_minimum_required(VERSION 3.24)\ninclude("${HELPER}")\n'
                               'hobl_reserve_build("${GROUP}")\n')
