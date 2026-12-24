@@ -27,18 +27,21 @@ endfunction()
 # it may belong to a failed, retained or still-running attempt.
 function(hobl_reserve_build base)
     file(LOCK "${WORK_ROOT}/.build-allocation.lock" GUARD FUNCTION TIMEOUT 30)
-    string(REPLACE "[" "[[]" glob_root "${WORK_ROOT}")
-    string(REPLACE "*" "[*]" glob_root "${glob_root}")
-    string(REPLACE "?" "[?]" glob_root "${glob_root}")
-    file(GLOB entries RELATIVE "${WORK_ROOT}" "${glob_root}/b-*")
-    list(FILTER entries INCLUDE REGEX "^b-[0-9a-f]+$")
-    set(build_count 0)
-    foreach(entry IN LISTS entries)
-        string(LENGTH "${entry}" length)
-        if(length EQUAL 18)
-            math(EXPR build_count "${build_count}+1")
-        endif()
-    endforeach()
+    if(CMAKE_HOST_WIN32)
+        cmake_path(NATIVE_PATH WORK_ROOT NORMALIZE native_root)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOBL_OPENCV_SPACE_ROOT=${native_root}"
+            pwsh -NoProfile -NonInteractive -Command
+            "$ErrorActionPreference='Stop'; @(Get-ChildItem -LiteralPath $env:HOBL_OPENCV_SPACE_ROOT -Force | Where-Object Name -CMatch '^b-[0-9a-f]{16}$').Count"
+            RESULT_VARIABLE status OUTPUT_VARIABLE build_count OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE detail)
+    else()
+        execute_process(COMMAND /bin/sh -c
+            "cd \"$1\" || exit 1; count=0; for entry in b-*; do case \"$entry\" in b-*[!0-9a-f]*) continue;; esac; if [ \"\${#entry}\" -eq 18 ]; then count=$((count+1)); fi; done; printf '%s\\n' \"$count\""
+            sh "${WORK_ROOT}"
+            RESULT_VARIABLE status OUTPUT_VARIABLE build_count OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE detail)
+    endif()
+    if(NOT status STREQUAL "0" OR NOT build_count MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "Cannot count OpenCV build slots at ${WORK_ROOT}: ${detail}")
+    endif()
     if(build_count GREATER_EQUAL 8)
         message(FATAL_ERROR "OpenCV workspace ${WORK_ROOT} has ${build_count} build slots (limit: 8). Archive or clean up completed builds before retrying. No existing files were removed.")
     endif()
