@@ -32,6 +32,7 @@ def defaults(params, module, windows):
         'default, or <DUT drive letter>-<filesystem>, e.g. D-NTFS or R-ReFS (local fixed drives only)' if windows else
         'default, or APFS to require and record one local APFS source/build volume'))
     if windows:
+        params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive'.")
         params.setDefault(module, 'tuned_msbuild', 'false', desc='Use shared scheduling for aligned MSBuild Release builds')
         params.setDefault(module, 'llvm_root', 'default', desc='Windows clang-cl installation directory on the DUT (Ninja or MSBuild)')
 
@@ -50,6 +51,8 @@ def settings(get, windows):
         return int(value)
 
     volume = get('workspace_volume')
+    if windows and volume != 'default' and get('workload_drive').strip():
+        raise ValueError('Specify either workload_drive or workspace_volume, not both.')
     if windows and volume != 'default':
         match = re.fullmatch(r'([A-Z])-(NTFS|ReFS)', volume, re.ASCII | re.IGNORECASE)
         if not match:
@@ -141,12 +144,27 @@ def loop_result(output):
                 raise ValueError(f'Invalid OpenCV {key}: {value!r}')
     if record['status'] == 'failed' and not record.get('reason'):
         raise ValueError('OpenCV loop failure has no reason.')
+    if 'workload_storage' in record:
+        storage = record['workload_storage']
+        allowed = {
+            'workload_mode': ('default', 'explicit', 'devdrive'),
+            'workload_filesystem': None,
+            'workload_drive': None,
+            'workload_devdrive': ('no', 'trusted', 'untrusted', 'unknown'),
+        }
+        if (not isinstance(storage, dict) or storage.keys() != allowed.keys()
+                or any(not isinstance(storage[key], str) or not storage[key]
+                       or (choices and storage[key] not in choices) for key, choices in allowed.items())):
+            raise ValueError(f'Invalid OpenCV workload storage receipt: {storage!r}')
     return record
 
 
-def report_series(device, config, groups):
+def report_series(device, config, groups, storage=None):
     measured_config = {k: v for k, v in config.items() if k != 'keep_build_dirs'}
-    identity = json.dumps([device, measured_config, groups], sort_keys=True).encode()
+    components = [device, measured_config, groups]
+    if storage:
+        components.append(storage)
+    identity = json.dumps(components, sort_keys=True).encode()
     return 'opencv-' + hashlib.sha256(identity).hexdigest()[:20]
 
 
@@ -179,10 +197,10 @@ def measure(directory, module, run_id, device, host_version, config, groups, inv
     no_score = []
     summary = directory / f'{module}_results.csv'
     prefixes = {}
+    storage_identity = {}
+    result_rows = []
     with summary.open('w', encoding='utf-8', newline='') as stream:
         writer = csv.writer(stream)
-        writer.writerows((('opencv_report_name', run_id.rsplit('_', 1)[0]),
-                          ('opencv_report_series', report_series(device, config, groups))))
         for ref, group in groups.items():
             good = [r for r in rows[ref] if r['phase'] == 'measured' and r['status'] == 'passed']
             warm = sum(r['phase'] == 'warmup' and r['status'] == 'passed' for r in rows[ref])
@@ -199,6 +217,16 @@ def measure(directory, module, run_id, device, host_version, config, groups, inv
                            max_seconds=max(times) if times else 'NA')
             if module == 'opencv_build':
                 metrics['build_time'] = score
+                storage = [r['workload_storage'] for r in good if 'workload_storage' in r]
+                if storage:
+                    if len(storage) != len(good) or any(entry != storage[0] for entry in storage):
+                        no_score.append(f'{ref}: workload storage changed between measured builds')
+                        metrics.update(scenario_runtime='NA', build_time='NA')
+                    else:
+                        metrics.update(storage[0])
+                        if config.get('storage_policy') == 'selected-volume-v1':
+                            storage_identity[ref] = {key: value for key, value in storage[0].items()
+                                                     if key != 'workload_mode'}
             else:
                 metrics['build_real'] = score
                 for key in ('build_user', 'build_sys', 'build_cputime'):
@@ -209,7 +237,10 @@ def measure(directory, module, run_id, device, host_version, config, groups, inv
             # groups (including two refs at the same commit) may share a metric.
             prefix = '' if len(groups) == 1 else f"{ref}_{group['group']}_{method}_"
             prefixes[ref] = prefix
-            writer.writerows((prefix + key, value) for key, value in metrics.items())
+            result_rows.extend((prefix + key, value) for key, value in metrics.items())
+        writer.writerows((('opencv_report_name', run_id.rsplit('_', 1)[0]),
+                          ('opencv_report_series', report_series(device, config, groups, storage_identity))))
+        writer.writerows(result_rows)
     if no_score:
         raise RuntimeError('No OpenCV score: ' + '; '.join(no_score))
     if capture and config['build_config'] == 'aligned_workload':

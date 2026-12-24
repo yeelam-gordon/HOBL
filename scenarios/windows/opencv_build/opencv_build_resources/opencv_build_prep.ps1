@@ -13,6 +13,7 @@ param(
     [ValidateSet('ninja', 'msbuild')][string]$BuildTool = 'ninja',
     [ValidateSet('clang-cl', 'msvc')][string]$Compiler = 'clang-cl',
     [ValidatePattern('^(default|[A-Z]-(NTFS|ReFS))$')][string]$WorkspaceVolume = 'default',
+    [switch]$RequireDevDrive,
     [string]$LlvmRoot
 )
 
@@ -20,7 +21,7 @@ $workspaceScript = Join-Path $PSScriptRoot 'Get-OpenCvWorkspace.ps1'
 if ($OpenCVVersion) {
     $ErrorActionPreference = 'Stop'
     . (Join-Path $PSScriptRoot 'opencv_build_env.ps1') -BuildTool $BuildTool -Compiler $Compiler -LlvmRoot $LlvmRoot
-    $workspace = & $workspaceScript -WorkspaceVolume $WorkspaceVolume -OpenCVVersion $OpenCVVersion -BuildConfig $BuildConfig -ApplyProcessStorage
+    $workspace = & $workspaceScript -WorkspaceVolume $WorkspaceVolume -OpenCVVersion $OpenCVVersion -BuildConfig $BuildConfig -ApplyProcessStorage -RequireDevDrive:$RequireDevDrive
     $storageArgs = @()
     if ($WorkspaceVolume -ne 'default') {
         $storage = & (Join-Path $PSScriptRoot 'Get-OpenCvBuildStorage.ps1') -Workspace $workspace
@@ -52,7 +53,7 @@ if ($OpenCVVersion) {
     exit 0
 }
 
-if ($WorkspaceVolume -ne 'default') { $null = & $workspaceScript -WorkspaceVolume $WorkspaceVolume }
+if ($WorkspaceVolume -ne 'default') { $null = & $workspaceScript -WorkspaceVolume $WorkspaceVolume -RequireDevDrive:$RequireDevDrive }
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
 if (-not (Test-Path "$scriptDrive\hobl_data")) {
     Write-Host " ERROR - Required directory not found: $scriptDrive\hobl_data" -ForegroundColor Red

@@ -24,6 +24,8 @@ def stage_resources(scenario, windows):
     configs = ['prepare.cmake', 'reserve-build.cmake', 'recipes.cmake', 'inventory.cmake', 'generated.cmake',
                'openexr-dependency.cmake', 'openexr-vcpkg-revision.txt']
     if windows:
+        from utilities.open_source.workload_drive import HELPER_PS1
+        scenario._upload(HELPER_PS1, target, check_modified=False)
         configs.extend(('webp-clang-cl.cmake', 'arm64-clang-cl.cmake', 'aligned-arm64-world.cmake'))
         if 'llvm_root' in scenario.config:
             files.append('Get-OpenCvLlvmIdentity.ps1')

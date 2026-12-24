@@ -352,6 +352,9 @@ class Probe {
                 '  set(${output} "${prefix}" PARENT_SCOPE)\nendfunction()\n')
             scenario = Path(__file__).resolve().parents[2] / ('windows' if win else 'macos') / module
             shutil.copytree(scenario / resources.name, resources, dirs_exist_ok=True)
+            if win:
+                root_repo = Path(__file__).resolve().parents[3]
+                shutil.copyfile(root_repo / 'utilities/open_source/workload_drive.ps1', resources / 'workload_drive.ps1')
             url = 'https://github.com/opencv/opencv.git'
             env = dict(os.environ, GIT_CONFIG_GLOBAL=str(root / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1',
                        GIT_ALLOW_PROTOCOL='file')

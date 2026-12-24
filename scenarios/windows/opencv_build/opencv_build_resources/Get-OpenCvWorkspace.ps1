@@ -7,6 +7,8 @@ param(
     [ValidatePattern('^[0-9a-f]{16}$')][string]$Group,
     [ValidateSet('aligned_workload', 'legacy')][string]$BuildConfig,
     [switch]$ApplyProcessStorage,
+    [ValidatePattern('^[A-Z]:$')][string]$SelectDrive,
+    [switch]$RequireDevDrive,
     [string]$PreparedVolumeId,
     [switch]$CheckCache,
     [string]$InstalledProgram
@@ -14,17 +16,24 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $bin = Split-Path $PSScriptRoot -Parent
+if ($SelectDrive) {
+    . (Join-Path $PSScriptRoot 'workload_drive.ps1')
+    $volume = Resolve-WorkloadDrive -WorkloadDrive $SelectDrive -Scenario opencv_build
+    if ($volume.FileSystem -notin 'NTFS', 'ReFS') { throw " ERROR - OpenCV requires NTFS or ReFS on $SelectDrive." }
+    "HOBL_OPENCV_VOLUME=$($SelectDrive[0])-$($volume.FileSystem)"
+    return
+}
 if ($WorkspaceVolume -eq 'default') {
     return [pscustomobject]@{ root = Join-Path $bin 'opencv_build_work'; requested_workspace='default'; storage_policy='inherited' }
 }
 $letter, $fs = $WorkspaceVolume.Split('-')
-$volume = @(Get-Volume -DriveLetter $letter -ErrorAction SilentlyContinue)
-if ($volume.Count -ne 1 -or $volume[0].DriveType -ne 'Fixed' -or
-    $volume[0].FileSystem -ne $fs -or -not $volume[0].UniqueId) {
+. (Join-Path $PSScriptRoot 'workload_drive.ps1')
+$volume = Resolve-WorkloadDrive -WorkloadDrive "${letter}:" -Scenario opencv_build -RequireDevDrive:$RequireDevDrive
+if ($volume.FileSystem -ne $fs -or $volume.VolumeId -eq 'unknown') {
     throw "OpenCV requires a mounted, fixed $($letter): $fs workspace. No fallback."
 }
-if ($PSBoundParameters.ContainsKey('PreparedVolumeId') -and $volume[0].UniqueId -ne $PreparedVolumeId) {
-    throw "Prepared OpenCV volume '$PreparedVolumeId' does not match '$($volume[0].UniqueId)'. Repeat prep."
+if ($PSBoundParameters.ContainsKey('PreparedVolumeId') -and $volume.VolumeId -ne $PreparedVolumeId) {
+    throw "Prepared OpenCV volume '$PreparedVolumeId' does not match '$($volume.VolumeId)'. Repeat prep."
 }
 $binRoot = [IO.Path]::GetPathRoot($bin)
 if ($binRoot -notmatch '^[A-Za-z]:\\$') { throw "Expected a local DUT execution directory, got $bin" }
@@ -114,4 +123,4 @@ if ($ApplyProcessStorage) {
     }
 }
 [pscustomobject]@{ root=$root; requested_workspace=$WorkspaceVolume; storage_policy='selected-volume-v1'
-    drive=$letter; filesystem=$volume[0].FileSystem; volume_id=$volume[0].UniqueId; paths=$paths }
+    drive=$letter; filesystem=$volume.FileSystem; volume_id=$volume.VolumeId; paths=$paths }

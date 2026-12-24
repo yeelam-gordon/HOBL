@@ -22,7 +22,8 @@ Set parameters under `opencv_build:` (Windows) or `mac_opencv_build:` (macOS).
 | `part_loops` | `0`: no instrumentation or extra builds | [Compare build parts offline](#compare-build-parts-offline): collect separate diagnostic builds **after** ordinary scoring. |
 | `keep_build_dirs` | `false`: remove this attempt's build directories after a successful archive | Set to `true` to keep them for inspection. Failed or interrupted runs are always kept. |
 | `summary_stat` | `median` | `mean` for arithmetic mean. Select the same method before comparing jobs. |
-| `workspace_volume` | `default`: use the existing DUT workspace, without a filesystem assertion | Windows: `<drive-letter>-NTFS` or `<drive-letter>-ReFS` (case-insensitive, no colon). Mac: `APFS` requires the source and build on the same local APFS volume. |
+| `workload_drive` | Unset: keep the current workspace | Windows only: a drive letter such as `E:`, or `devdrive` to require exactly one trusted Dev Drive on the DUT. Explicitly selected drives must be fixed, local NTFS or ReFS volumes. |
+| `workspace_volume` | `default`: use the existing DUT workspace, without a filesystem assertion | Windows: `<drive-letter>-NTFS` or `<drive-letter>-ReFS` (case-insensitive, no colon) to select and assert the filesystem. Do not combine with `workload_drive`. Mac: `APFS` requires the source and build on the same local APFS volume. |
 
 For example, `opencv_build:modules=dnn,video` builds the selected modules and
 their dependencies; `mac_opencv_build:modules=-dnn,-video` disables both.
@@ -207,6 +208,12 @@ scenario-controlled scratch on that volume. It does not move the toolchain,
 provisioning or result collection. No manual junction or drive switch is
 needed. A missing, redirected or incorrectly formatted workspace fails.
 The Mac row verifies the existing mount; it does not move or format storage.
+
+Windows reports the measured build volume in `workload_mode`, `workload_drive`,
+`workload_filesystem` and `workload_devdrive` in the results CSV (per build group
+when multiple versions are selected). Compare two explicit drives to apply the
+same cache and temporary-file placement to both conditions. Use `workspace_volume`
+when the row must assert a particular filesystem.
 
 If a row fails, open the individual run archive and read the first DUT error
 in `hobl.log`, then `opencv_raw/<group>/configure.log` or the named phase

@@ -53,6 +53,49 @@ install(CODE "execute_process(COMMAND \\"$<TARGET_FILE:opencv_version>\\" instal
 '''
 
 
+@unittest.skipUnless(os.name == 'nt' and shutil.which('pwsh'), 'Windows PowerShell required')
+class WindowsDriveSelectionTests(unittest.TestCase):
+    def test_shared_selector_retains_filesystem_volume_and_trust_checks(self):
+        common = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / 'Get-OpenCvWorkspace.ps1'
+            shutil.copyfile(common.parents[1] / 'windows/opencv_build/opencv_build_resources' / script.name, script)
+            shutil.copyfile(common.parents[2] / 'utilities/open_source/workload_drive.ps1',
+                            root / 'workload_drive.ps1')
+            command = r'''
+$ErrorActionPreference = 'Stop'
+function Get-Volume {
+    [CmdletBinding()]
+    param($DriveLetter)
+    [pscustomobject]@{ DriveType='Fixed'; FileSystem=$env:TEST_FS; UniqueId='fixture-volume' }
+}
+function fsutil.exe {
+    $global:LASTEXITCODE = 0
+    'This is not a developer volume.'
+}
+'''
+            letter = root.drive[0]
+
+            def invoke(args, filesystem='NTFS'):
+                return subprocess.run(['pwsh', '-NoProfile', '-Command', command + f'\n& $env:TEST_SCRIPT {args}'],
+                                      capture_output=True, text=True,
+                                      env=dict(os.environ, TEST_FS=filesystem, TEST_SCRIPT=str(script)))
+
+            selected = invoke(f'-SelectDrive {letter}:')
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertEqual(selected.stdout.strip(), f'HOBL_OPENCV_VOLUME={letter}-NTFS')
+            for args, filesystem, error in (
+                (f'-WorkspaceVolume {letter}-ReFS', 'NTFS', 'No fallback'),
+                (f'-WorkspaceVolume {letter}-NTFS -PreparedVolumeId stale', 'NTFS', 'Repeat prep'),
+                (f'-WorkspaceVolume {letter}-ReFS -RequireDevDrive', 'ReFS', 'not a trusted Windows Dev Drive'),
+            ):
+                with self.subTest(args=args):
+                    result = invoke(args, filesystem)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+
+
 @unittest.skipUnless(os.name == 'nt' and shutil.which('pwsh') and shutil.which('cmake'), 'Windows DUT tools required')
 class WindowsStorageTests(unittest.TestCase):
     def test_selected_volume_in_independent_msbuild_processes(self):
@@ -61,6 +104,8 @@ class WindowsStorageTests(unittest.TestCase):
             root = Path(tmp)
             resources = root / 'bin' / 'resources'
             shutil.copytree(common.parents[1] / 'windows/opencv_build/opencv_build_resources', resources)
+            shutil.copyfile(common.parents[2] / 'utilities/open_source/workload_drive.ps1',
+                            resources / 'workload_drive.ps1')
             for path in common.glob('*.cmake'):
                 shutil.copyfile(path, resources / path.name)
             work = resources.parent / 'opencv_build_work'
@@ -120,7 +165,11 @@ type nul >installed\\%VSCMD_ARG_TGT_ARCH%-windows-static-md\\share\\openexr\\Ope
             loop = [*pwsh, '-File', resources / 'opencv_build_run.ps1', '-OpenCVVersion', '4.x', '-Commit', commit,
                     '-WorkspaceVolume', volume, '-Group', group['group'], '-Phase']
             for phase in ('warmup', 'measured'):
-                self.assertEqual(loop_result(run(*loop, phase, '-Loop', '1'))['status'], 'passed')
+                receipt = loop_result(run(*loop, phase, '-Loop', '1'))
+                self.assertEqual(receipt['status'], 'passed')
+                self.assertEqual(receipt['workload_storage']['workload_mode'], 'explicit')
+                self.assertEqual(receipt['workload_storage']['workload_drive'], root.drive)
+                self.assertEqual(receipt['workload_storage']['workload_filesystem'], fs)
                 storage = json.loads((raw / f'{phase}_1_build_storage.json').read_bytes())
                 self.assertEqual((storage['requested_workspace'], storage['requested_volume_id']), (volume, selected))
                 for path in storage['paths'].values():

@@ -70,6 +70,38 @@ def collect(directory, win, cfg, inputs, inventory=None, model=None, hashes=None
 
 
 class ResultsTests(unittest.TestCase):
+    def test_windows_drive_selectors_are_mutually_exclusive(self):
+        with self.assertRaisesRegex(ValueError, 'not both'):
+            configuration(True, workload_drive='devdrive', workspace_volume='E-ReFS')
+
+    def test_verified_workload_storage_is_reported_but_must_not_change(self):
+        config = configuration(True, loops='2', opencv_version='4.10.0', workspace_volume='E-ReFS')
+        groups = {'4.10.0': {'group': 'a' * 16, 'opencv_commit': 'b' * 40}}
+        storage = dict(workload_mode='explicit', workload_drive='E:', workload_filesystem='ReFS',
+                       workload_devdrive='trusted')
+        with tempfile.TemporaryDirectory() as tmp:
+            def invoke(ref, group, phase, loop):
+                return 'HOBL_OPENCV_LOOP=' + json.dumps(dict(status='passed', seconds=2, workload_storage=storage))
+
+            self.assertTrue(measure(tmp, 'opencv_build', 'run_1', 'dut', 'host', config, groups, invoke))
+            summary = Path(tmp) / 'opencv_build_results.csv'
+            with summary.open(newline='') as stream:
+                rows = dict(csv.reader(stream))
+            self.assertEqual({key: rows[key] for key in storage}, storage)
+            storage['workload_devdrive'] = 'untrusted'
+            self.assertTrue(measure(tmp, 'opencv_build', 'run_2', 'dut', 'host', config, groups, invoke))
+            with summary.open(newline='') as stream:
+                self.assertNotEqual(dict(csv.reader(stream))['opencv_report_series'], rows['opencv_report_series'])
+
+            def changed(ref, group, phase, loop):
+                drive = storage if loop == 1 else {**storage, 'workload_devdrive': 'trusted'}
+                return 'HOBL_OPENCV_LOOP=' + json.dumps(dict(status='passed', seconds=2, workload_storage=drive))
+
+            with self.assertRaisesRegex(RuntimeError, 'storage changed'):
+                measure(tmp, 'opencv_build', 'run_3', 'dut', 'host', config, groups, changed)
+            with summary.open(newline='') as stream:
+                self.assertEqual(dict(csv.reader(stream))['build_time'], 'NA')
+
     def test_module_selection(self):
         for win in (True, False):
             base = configuration(win)

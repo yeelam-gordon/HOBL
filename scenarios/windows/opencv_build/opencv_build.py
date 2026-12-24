@@ -6,12 +6,14 @@
 ##
 
 import logging
+import re
 import core.app_scenario
 from core.parameters import Params
 from scenarios.common.opencv_resources.deployment import capture_generated, prepare_groups, stage_resources
 from scenarios.common.opencv_resources.results import defaults, hobl_version, measure, settings
 from scenarios.common.opencv_resources.parts_study import collect_parts, prepared_parts_python
 from scenarios.common.opencv_resources.retention import cleanup_after_pass, register_tree
+from utilities.open_source.workload_drive import resolve_workload_drive
 from datetime import datetime
 
 class OpencvBuild(core.app_scenario.Scenario):
@@ -25,6 +27,9 @@ class OpencvBuild(core.app_scenario.Scenario):
     # Set default parameters
     defaults(Params, module, windows=True)
 
+    def _workspace_args(self):
+        require_trust = " -RequireDevDrive" if self.require_devdrive else ""
+        return f"-WorkspaceVolume {self.config['workspace_volume']}{require_trust}"
 
     def setUp(self):
         # Get parameters
@@ -34,7 +39,14 @@ class OpencvBuild(core.app_scenario.Scenario):
 
         self.target = stage_resources(self, windows=True)
 
-        placement = f"-WorkspaceVolume {self.config['workspace_volume']}"
+        drive, self.require_devdrive = resolve_workload_drive(self)
+        if drive:
+            output = self._call(["pwsh", f'-NoProfile -File "{self.target}\\Get-OpenCvWorkspace.ps1" -SelectDrive {drive}'])
+            volumes = re.findall(r"^HOBL_OPENCV_VOLUME=([A-Z]-(?:NTFS|ReFS))\r?$", output, re.MULTILINE)
+            if len(volumes) != 1 or volumes[0][0] != drive[0]:
+                raise ValueError(f"OpenCV DUT did not report a unique NTFS or ReFS volume for {drive}.")
+            self.config.update(workspace_volume=volumes[0], storage_policy="selected-volume-v1")
+        placement = self._workspace_args()
         if self.checkPrepStatus([self.module + self.prep_version, 'opencv_build_vs2022.txt']):
             # Excute prep script
             logging.info("Executing prep, this make take 10-15 minutes...")
@@ -75,7 +87,7 @@ class OpencvBuild(core.app_scenario.Scenario):
         def invoke(ref, group, phase, loop):
             args = (f"-OpenCVVersion {ref} -Commit {group['opencv_commit']} -Group {group['group']} "
                     f"-Phase {phase} -Loop {loop} -StartTime {start_time} "
-                    f"-WorkspaceVolume {self.config['workspace_volume']}")
+                    f"{self._workspace_args()}")
             if self.config.get('tuned_msbuild'):
                 args += " -TunedMSBuild"
             if 'llvm_root' in self.config:

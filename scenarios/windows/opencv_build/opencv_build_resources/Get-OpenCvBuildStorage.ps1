@@ -52,6 +52,7 @@ function Get-PathPlacement([string]$path) {
         $id = [string]$v.UniqueId
         if (-not $volumes.ContainsKey($id)) {
             $volumes[$id] = [ordered]@{ drive=[string]$v.DriveLetter; filesystem=$v.FileSystem
+                size_remaining=$v.SizeRemaining; allocation_unit_size=$v.AllocationUnitSize
                 dev_drive=(Get-DevDriveTrust $v) }
         }
         $result.volume_id = $id

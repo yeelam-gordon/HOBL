@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('warmup', 'measured', 'parts')][string]$Phase,
     [Parameter(Mandatory)][ValidateRange(1, 2147483647)][int]$Loop,
     [ValidatePattern('^(default|[A-Z]-(NTFS|ReFS))$')][string]$WorkspaceVolume = 'default',
+    [switch]$RequireDevDrive,
     [string]$logFile = "",
     [string]$startTime = (Get-Date).ToString("o"),
     [switch]$TunedMSBuild,
@@ -141,7 +142,7 @@ if ($WorkspaceVolume -ne 'default') {
     }
     $placement.PreparedVolumeId = $config.workspace_volume_id
 }
-$workspace = & $workspaceScript @placement -ApplyProcessStorage
+$workspace = & $workspaceScript @placement -ApplyProcessStorage -RequireDevDrive:$RequireDevDrive
 
 $time = Get-Date -Format "HH:mm:ss"
 "$time - Clean build files" | log
@@ -156,8 +157,18 @@ if ($LASTEXITCODE -ne 0 -or $actual -cne $Commit -or
 }
 
 Set-Location -LiteralPath $build
-$null = & (Join-Path $PSScriptRoot 'Get-OpenCvBuildStorage.ps1') -Source "$work\src" -Build $build -Workspace $workspace `
+$storage = & (Join-Path $PSScriptRoot 'Get-OpenCvBuildStorage.ps1') -Source "$work\src" -Build $build -Workspace $workspace `
     -Receipt "$raw\${prefix}_build_storage.json"
+$volumeId = $storage.paths.build.volume_id
+$volume = if ($volumeId) { $storage.volumes[$volumeId] }
+$mode = if ($RequireDevDrive) { 'devdrive' } elseif ($WorkspaceVolume -ne 'default') { 'explicit' } else { 'default' }
+$drive = if ($volume.drive) { "$($volume.drive):" } else { 'unknown' }
+$filesystem = if ($volume.filesystem) { $volume.filesystem } else { 'unknown' }
+$devdrive = switch ($volume.dev_drive.state) { 'not_dev_drive' { 'no' } { $_ -in 'trusted','untrusted' } { $_ } default { 'unknown' } }
+if ($RequireDevDrive -and $devdrive -ne 'trusted') { throw " ERROR - OpenCV build volume $drive is not a trusted Dev Drive." }
+$workloadStorage = @{ workload_mode=$mode; workload_drive=$drive; workload_filesystem=$filesystem; workload_devdrive=$devdrive }
+"OpenCV workload drive: $drive (fs=$filesystem, devdrive=$devdrive, volume=$volumeId, free_bytes=$($volume.size_remaining), cluster_bytes=$($volume.allocation_unit_size))" | log
+"OpenCV fsutil devdrv query $drive -> $($volume.dev_drive.detail)" | log
 "Building OpenCV $OpenCVVersion at $Commit (loop $Loop)" | log
 # Redirect cmake output to per-phase logs preserved in hobl_data. Without
 # redirection, stdout goes only to the RPC buffer (lost on timeout); inside
@@ -333,7 +344,7 @@ Add-Content -Path $traceFile -Value $traceContent -Encoding UTF8
 
 "-- opencv_build_run completed ($nativeArch version)" | log
 Write-RunPhaseMarker "phase.run_results.end"
-$receipt = @{status='passed'; seconds=$buildTime}
+$receipt = @{status='passed'; seconds=$buildTime; workload_storage=$workloadStorage}
 if ($Phase -eq 'parts') {
     $receipt.parts_sha256 = (Get-FileHash -LiteralPath "$raw\${prefix}_actions.json" -Algorithm SHA256).Hash.ToLowerInvariant()
 }
