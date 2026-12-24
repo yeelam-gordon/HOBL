@@ -19,6 +19,30 @@ from .versions import prepared_group, selected_versions
 
 
 class VersionTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cmake') and shutil.which('git'), 'CMake and Git required')
+    def test_cached_commit_can_prepare_without_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            upstream = root / 'upstream'
+            upstream.mkdir()
+            subprocess.run(['git', 'init', '-q', upstream], check=True)
+            subprocess.run(['git', '-C', upstream, '-c', 'user.name=Fixture',
+                            '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture',
+                            '--allow-empty'], check=True)
+            commit = subprocess.check_output(['git', '-C', upstream, 'rev-parse', 'HEAD'], text=True).strip()
+            work = root / 'work'
+            checkout = work / commit / 'src'
+            checkout.parent.mkdir(parents=True)
+            subprocess.run(['git', 'clone', '-q', upstream, checkout], check=True)
+            env = dict(os.environ, GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_NOSYSTEM='1',
+                       GIT_CONFIG_GLOBAL=str(root / 'no-git-config'))
+            script = Path(__file__).with_name('prepare.cmake')
+            output = subprocess.run(['cmake', f'-DVERSION_LABEL={commit}', f'-DWORK_ROOT={work.as_posix()}',
+                                     '-DBUILD_CONFIG=fixture', '-P', script],
+                                    capture_output=True, text=True, env=env)
+            self.assertNotEqual(output.returncode, 0)
+            self.assertIn('Unsupported OpenCV build_config: fixture', output.stderr)
+
     def assert_msvc_link_evidence(self, raw, phase, ninja=False):
         output = (raw / f'{phase}_1_build.log').read_text(encoding='utf-8-sig').lower()
         links = [line for line in output.splitlines() if 'link.exe' in line and '/out:' in line and 'vs_link_' not in line]

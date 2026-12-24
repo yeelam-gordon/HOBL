@@ -11,6 +11,7 @@ from unittest.mock import mock_open, patch
 
 from .compare import compare
 from .results import defaults, hobl_version, loop_result, measure, report_series, settings
+from .versions import LEGACY_RELEASE_COMMIT
 
 
 class Parameters(dict):
@@ -21,6 +22,8 @@ class Parameters(dict):
 def configuration(win, **overrides):
     values = Parameters()
     defaults(values, 'scenario', win)
+    values.update(opencv_version='both', build_config='aligned_workload', build_tool='ninja',
+                  compiler='clang-cl' if win else 'apple-clang')
     values.update(overrides)
     return settings(values.__getitem__, win)
 
@@ -70,6 +73,26 @@ def collect(directory, win, cfg, inputs, inventory=None, model=None, hashes=None
 
 
 class ResultsTests(unittest.TestCase):
+    def test_default_uses_one_pinned_legacy_build(self):
+        for windows, tool, compiler in ((True, 'msbuild', 'msvc'), (False, 'make', 'apple-clang')):
+            values = Parameters()
+            defaults(values, 'scenario', windows)
+            cfg = settings(values.__getitem__, windows)
+            self.assertEqual((cfg['versions'], cfg['build_config'], cfg['build_tool'], cfg['compiler']),
+                             ((LEGACY_RELEASE_COMMIT,), 'legacy', tool, compiler))
+
+    def test_series_ignores_scratch_slot_and_dut_address(self):
+        cfg = configuration(True)
+        group = dict(configuration_id='a' * 64, workload_id='b' * 64, device_hostname='fixture',
+                     group='c' * 16, compile_inputs_id='d' * 64)
+        initial = report_series('old-ip', cfg, {'4.x': group})
+        self.assertEqual(initial, report_series('new-ip', cfg, {
+            '4.x': {**group, 'group': 'e' * 16, 'compile_inputs_id': 'f' * 64},
+        }))
+        self.assertNotEqual(initial, report_series('new-ip', cfg, {
+            '4.x': {**group, 'configuration_id': 'f' * 64},
+        }))
+
     def test_windows_drive_selectors_are_mutually_exclusive(self):
         with self.assertRaisesRegex(ValueError, 'not both'):
             configuration(True, workload_drive='devdrive', workspace_volume='E-ReFS')

@@ -10,17 +10,17 @@ import re
 import statistics
 from pathlib import Path
 
-from .versions import selected_versions
+from .versions import LEGACY_RELEASE_COMMIT, selected_versions
 
 
 def defaults(params, module, windows):
     for key, value, desc in (
-        ('opencv_version', 'both', 'both (4.x and 5.x), one branch, a release, or a full commit SHA'),
-        ('build_config', 'aligned_workload', 'aligned_workload: shared opencv_world and examples; legacy: platform-specific recipe'),
+        ('opencv_version', LEGACY_RELEASE_COMMIT, 'both (4.x and 5.x), one branch, a release, or a full commit SHA'),
+        ('build_config', 'legacy', 'aligned_workload: shared opencv_world and examples; legacy: platform-specific recipe'),
         ('modules', 'default', 'Aligned module list: dnn,video to include with dependencies, or -dnn,-video to exclude'),
         ('cmake_defines', 'default', 'OpenCV Boolean options as distinct comma-separated NAME=ON|OFF pairs'),
-        ('build_tool', 'ninja', 'ninja or ' + ('msbuild' if windows else 'make')),
-        ('compiler', 'clang-cl' if windows else 'apple-clang', 'Native compiler, independent of generator'),
+        ('build_tool', 'msbuild' if windows else 'make', 'ninja or ' + ('msbuild' if windows else 'make')),
+        ('compiler', 'msvc' if windows else 'apple-clang', 'Native compiler, independent of generator'),
         ('warmup_loops', '0', 'Warm-up builds: saved individually, excluded from the summary'),
         ('loops', '1', 'Number of measured Release builds per group'),
         ('part_loops', '0', 'Additional clean diagnostic builds after scoring (pinned five-stack study only)'),
@@ -108,8 +108,8 @@ def settings(get, windows):
         if (config['versions'] != (PIN,) or config['build_config'] != 'aligned_workload'
                 or (config['build_tool'], config['compiler']) not in STACKS):
             raise ValueError(f'part_loops requires aligned_workload, OpenCV {PIN} and a five-stack study row')
-        if volume == 'default':
-            raise ValueError('part_loops requires an explicit workspace_volume for the matrix')
+        if volume == 'default' and not (windows and get('workload_drive').strip()):
+            raise ValueError('part_loops requires an explicit workspace volume for the matrix')
         config['part_loops'] = parts
     return config
 
@@ -161,7 +161,13 @@ def loop_result(output):
 
 def report_series(device, config, groups, storage=None):
     measured_config = {k: v for k, v in config.items() if k != 'keep_build_dirs'}
-    components = [device, measured_config, groups]
+    stable_groups = {
+        ref: {key: group[key] for key in ('configuration_id', 'device_hostname', 'workload_id')}
+        if 'configuration_id' in group else group
+        for ref, group in groups.items()
+    }
+    components = [None if groups and all('configuration_id' in g for g in groups.values()) else device,
+                  measured_config, stable_groups]
     if storage:
         components.append(storage)
     identity = json.dumps(components, sort_keys=True).encode()
@@ -229,6 +235,7 @@ def measure(directory, module, run_id, device, host_version, config, groups, inv
                                                      if key != 'workload_mode'}
             else:
                 metrics['build_real'] = score
+                metrics['build_time'] = score
                 for key in ('build_user', 'build_sys', 'build_cputime'):
                     metrics[key] = aggregate([r[key] for r in good]) if times else 'NA'
             if config['loops'] == 1:

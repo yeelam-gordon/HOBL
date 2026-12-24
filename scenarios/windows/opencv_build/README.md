@@ -10,12 +10,12 @@ Set parameters under `opencv_build:` (Windows) or `mac_opencv_build:` (macOS).
 
 | Parameter | Default | Other selections |
 |---|---|---|
-| `opencv_version` | `both`: resolve `4.x` and `5.x` at setup; build and report them separately | One branch, a release tag, or a full lowercase commit SHA. `4.10` selects `4.10.0`, not the latest patch. |
-| `build_config` | `aligned_workload` on both platforms: build `opencv_world` and examples | `legacy`: the platform-specific historical build options |
+| `opencv_version` | The commit for OpenCV 4.10.0 (`71d3237a093b60a27601c20e9ee6c3e52154e8b1`) | `both` builds the floating `4.x` and `5.x` separately. A single branch, release tag, or full lowercase commit SHA is also supported. |
+| `build_config` | `legacy`: platform-specific historical build options | `aligned_workload`: a shared recipe with `opencv_world` and examples |
 | `modules` | `default`: keep the existing aligned workload | Comma-separated module names to include with their required dependencies, or prefix every name with `-` to exclude it from the baseline. |
 | `cmake_defines` | `default`: keep the recipe and OpenCV defaults | Comma-separated public OpenCV Boolean options, e.g. `ENABLE_PRECOMPILED_HEADERS=ON,ENABLE_LTO=OFF`. |
-| `build_tool` | `ninja` | Windows: `msbuild` (VS 2022 generator); macOS: `make` |
-| `compiler` | Windows: `clang-cl`; macOS: `apple-clang` | Windows: `msvc`. Selecting a generator does not select a compiler. |
+| `build_tool` | Windows: `msbuild` (VS 2022 generator); macOS: `make` | `ninja` on either platform |
+| `compiler` | Windows: `msvc`; macOS: `apple-clang` | Windows: `clang-cl`. Selecting a generator does not select a compiler. |
 | `llvm_root` (Windows) | `default`: keep normal tool discovery | With `compiler=clang-cl`, select an existing local LLVM directory on the DUT. Works with Ninja and MSBuild. |
 | `tuned_msbuild` (Windows) | `false`: add no scheduling properties | `true` for `aligned_workload` with `build_tool=msbuild`, for either supported compiler. Other combinations reject `true` before prep. |
 | `warmup_loops`, `loops` | `0` warm-ups, `1` measured build per group | Independently choose nonnegative warm-ups and positive measured rounds. For example, `3` and `2` run **five** builds per group. |
@@ -176,7 +176,7 @@ controlled comparison. The profile's checkout selects the implementation;
 the host's `hobl_version.txt` label, or `Unknown` if unavailable, without
 running Git on the host.
 
-To select the default explicitly, use `opencv_build:build_config=aligned_workload`
+To opt in to the aligned recipe, use `opencv_build:build_config=aligned_workload`
 on Windows or `mac_opencv_build:build_config=aligned_workload` on macOS.
 Keep results for this world-and-examples build separate from earlier runs
 that built individual module libraries without examples.
@@ -188,16 +188,16 @@ on your DUT.** For example, if NTFS is on `D:` and ReFS is on `R:`, enter
 `opencv_build:workspace_volume=D-NTFS` in both NTFS rows and
 `opencv_build:workspace_volume=R-ReFS` in both ReFS rows. A filesystem name
 alone does not select a drive. The examples pin OpenCV 4.10.0, use the shared `aligned_workload` recipe,
-and request zero warm-ups and one measured Release build. Replace that SHA
+and request zero warm-ups and one measured Release build. Set `opencv_version`
 in **every** row and use new report names when testing a different revision.
 
 | Plan / scenario | Row parameters |
 |---|---|
-| Windows / `opencv_build` | `global:module_name=cv4_nc_ntfs opencv_build:opencv_version=71d3237a093b60a27601c20e9ee6c3e52154e8b1 opencv_build:build_tool=ninja opencv_build:compiler=clang-cl opencv_build:workspace_volume=C-NTFS` |
-| Windows / `opencv_build` | `global:module_name=cv4_mm_ntfs opencv_build:opencv_version=71d3237a093b60a27601c20e9ee6c3e52154e8b1 opencv_build:build_tool=msbuild opencv_build:compiler=msvc opencv_build:workspace_volume=C-NTFS` |
-| Windows / `opencv_build` | `global:module_name=cv4_nc_refs opencv_build:opencv_version=71d3237a093b60a27601c20e9ee6c3e52154e8b1 opencv_build:build_tool=ninja opencv_build:compiler=clang-cl opencv_build:workspace_volume=E-ReFS` |
-| Windows / `opencv_build` | `global:module_name=cv4_mm_refs opencv_build:opencv_version=71d3237a093b60a27601c20e9ee6c3e52154e8b1 opencv_build:build_tool=msbuild opencv_build:compiler=msvc opencv_build:workspace_volume=E-ReFS` |
-| Separate Mac plan / `mac_opencv_build` | `global:module_name=cv4_mac_apfs mac_opencv_build:opencv_version=71d3237a093b60a27601c20e9ee6c3e52154e8b1 mac_opencv_build:build_tool=ninja mac_opencv_build:compiler=apple-clang mac_opencv_build:workspace_volume=APFS` |
+| Windows / `opencv_build` | `global:module_name=cv4_nc_ntfs opencv_build:build_config=aligned_workload opencv_build:build_tool=ninja opencv_build:compiler=clang-cl opencv_build:workspace_volume=C-NTFS` |
+| Windows / `opencv_build` | `global:module_name=cv4_mm_ntfs opencv_build:build_config=aligned_workload opencv_build:build_tool=msbuild opencv_build:compiler=msvc opencv_build:workspace_volume=C-NTFS` |
+| Windows / `opencv_build` | `global:module_name=cv4_nc_refs opencv_build:build_config=aligned_workload opencv_build:build_tool=ninja opencv_build:compiler=clang-cl opencv_build:workspace_volume=E-ReFS` |
+| Windows / `opencv_build` | `global:module_name=cv4_mm_refs opencv_build:build_config=aligned_workload opencv_build:build_tool=msbuild opencv_build:compiler=msvc opencv_build:workspace_volume=E-ReFS` |
+| Separate Mac plan / `mac_opencv_build` | `global:module_name=cv4_mac_apfs mac_opencv_build:build_config=aligned_workload mac_opencv_build:build_tool=ninja mac_opencv_build:compiler=apple-clang mac_opencv_build:workspace_volume=APFS` |
 
 Select the four Windows rows in the intended order on the same device; submit
 the Mac row separately. **The scenario parameter selects the volume, not the
@@ -327,9 +327,9 @@ repeats. Include the run type and dot when checking Excel's 31-character limit.
 
 | Device | Example job parameters |
 |---|---|
-| Windows with Ninja + clang-cl | `global:module_name=cv4_wnc opencv_build:opencv_version=<sha>` |
-| Mac with Ninja + Apple Clang | `global:module_name=cv4_mnc mac_opencv_build:opencv_version=<sha>` |
-| Same Windows device with MSBuild + MSVC | `global:module_name=cv4_wmm opencv_build:opencv_version=<sha> opencv_build:build_tool=msbuild opencv_build:compiler=msvc` |
+| Windows with Ninja + clang-cl | `global:module_name=cv4_wnc opencv_build:opencv_version=<sha> opencv_build:build_config=aligned_workload opencv_build:build_tool=ninja opencv_build:compiler=clang-cl` |
+| Mac with Ninja + Apple Clang | `global:module_name=cv4_mnc mac_opencv_build:opencv_version=<sha> mac_opencv_build:build_config=aligned_workload mac_opencv_build:build_tool=ninja` |
+| Same Windows device with MSBuild + MSVC | `global:module_name=cv4_wmm opencv_build:opencv_version=<sha> opencv_build:build_config=aligned_workload opencv_build:build_tool=msbuild opencv_build:compiler=msvc` |
 
 Compare the first two for the **device + OS** contrast at a similar tool
 stack. Compare the Windows jobs for the **whole tool-stack** contrast. To

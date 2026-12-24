@@ -1,8 +1,9 @@
 # macOS OpenCV Release build
 
-This scenario defaults to Ninja + Apple Clang and the shared Windows/macOS
-`aligned_workload` recipe, which enables `opencv_world`, examples, the OpenEXR
-codec and the SDK-backed Orbbec camera backend. The first setup provisions
+This scenario defaults to the OpenCV 4.10.0 commit and the legacy Make + Apple Clang
+recipe. Opt in to `build_config=aligned_workload` for the shared Windows/macOS
+recipe with `opencv_world`, examples, OpenEXR, and the SDK-backed Orbbec
+camera backend. The first setup provisions
 the dependencies before timing. Building does not require a connected camera.
 See the [common operator guide](../../windows/opencv_build/README.md)
 for source pins, independent compiler/generator selection, per-loop data,

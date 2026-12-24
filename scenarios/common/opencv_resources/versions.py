@@ -4,6 +4,8 @@
 import re
 from pathlib import PurePosixPath, PureWindowsPath
 
+LEGACY_RELEASE_COMMIT = '71d3237a093b60a27601c20e9ee6c3e52154e8b1'  # OpenCV 4.10.0
+
 
 def selected_versions(value):
     if value == 'both':
@@ -38,6 +40,7 @@ def prepared_group(output, *, pinned_llvm=False):
         raise ValueError(f'Expected an absolute DUT CMake executable: {cmake}')
     fingerprint = {'clang_cl_sha256': field('CLANG_SHA256', '[0-9a-f]{64}')} if pinned_llvm else {}
     return dict(opencv_commit=commit, group=field('GROUP', '[0-9a-f]{16}'), cmake_executable=cmake,
+                configuration_id=field('CONFIGURATION', '[0-9a-f]{64}'),
                 workload_id=field('WORKLOAD', '[0-9a-f]{64}'), compile_inputs_id=field('INPUTS', '[0-9a-f]{64}'),
                 architecture=field('ARCH', 'x64|arm64|x86_64'),
                 device_hostname=field('HOST', r'[^\r\n]+'), parallel_jobs=field('JOBS', 'default|[1-9][0-9]*'),
