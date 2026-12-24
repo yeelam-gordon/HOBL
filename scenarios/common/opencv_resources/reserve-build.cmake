@@ -3,7 +3,8 @@
 
 function(hobl_check_build_space root minimum_kib)
     if(CMAKE_HOST_WIN32)
-        execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOBL_OPENCV_SPACE_ROOT=${root}"
+        cmake_path(NATIVE_PATH root NORMALIZE native_root)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOBL_OPENCV_SPACE_ROOT=${native_root}"
             pwsh -NoProfile -NonInteractive -Command
             "$ErrorActionPreference='Stop'; $vol=@(Get-Volume -FilePath $env:HOBL_OPENCV_SPACE_ROOT); if ($vol.Count -ne 1 -or $null -eq $vol[0].SizeRemaining) { throw 'No unique free-space reading' }; [math]::Floor($vol[0].SizeRemaining / 1KB)"
             RESULT_VARIABLE status OUTPUT_VARIABLE available OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE detail)
