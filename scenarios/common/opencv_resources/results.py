@@ -109,7 +109,7 @@ def settings(get, windows):
                 or (config['build_tool'], config['compiler']) not in STACKS):
             raise ValueError(f'part_loops requires aligned_workload, OpenCV {PIN} and a five-stack study row')
         if volume == 'default' and not (windows and get('workload_drive').strip()):
-            raise ValueError('part_loops requires an explicit workspace volume for the matrix')
+            raise ValueError('part_loops requires an explicit workspace_volume or Windows workload_drive for the matrix')
         config['part_loops'] = parts
     return config
 
