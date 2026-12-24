@@ -214,7 +214,10 @@ def measure(directory, module, run_id, device, host_version, config, groups, inv
                 no_score.append(f"{ref}: passed {warm}/{config['warmup_loops']} requested warm-ups")
             elif not good:
                 no_score.append(f'{ref}: No valid measured builds')
-            times = [r['seconds'] for r in good] if warm == config['warmup_loops'] else []
+            elif len(good) != config['loops']:
+                no_score.append(f"{ref}: passed {len(good)}/{config['loops']} requested measured builds")
+            times = ([r['seconds'] for r in good]
+                     if warm == config['warmup_loops'] and len(good) == config['loops'] else [])
             score = aggregate(times) if times else 'NA'
             metrics = {k: v for k, v in config.items() if k != 'versions'}
             metrics.update(group, opencv_ref=ref, hobl_version=host_version, device=device, run_id=run_id,

@@ -20,15 +20,15 @@ GROUP, DIAG, OWNER = 'a' * 16, 'b' * 16, 'c' * 32
 
 
 class RetentionTests(unittest.TestCase):
-    def test_partial_score_does_not_authorize_cleanup(self):
+    def test_partial_run_fails_but_preserves_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = configuration(True, opencv_version='5.x', loops='2')
             groups = {'5.x': {'group': GROUP, 'opencv_commit': 'a' * 40}}
             def invoke(ref, group, phase, loop):
                 return ('HOBL_OPENCV_LOOP={"status":"passed","seconds":1}' if loop == 1 else
                         'HOBL_OPENCV_LOOP={"status":"failed","reason":"build failed"}')
-            with self.assertLogs(level='ERROR'):
-                self.assertFalse(measure(tmp, 'opencv_build', 'run_000', 'dut', 'host', config, groups, invoke))
+            with self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'passed 1/2 requested measured'):
+                measure(tmp, 'opencv_build', 'run_000', 'dut', 'host', config, groups, invoke)
             self.assertTrue((Path(tmp) / 'opencv_build_results.csv').is_file())
 
     def test_keep_switch_is_not_a_measurement_parameter(self):
@@ -110,6 +110,40 @@ class RetentionTests(unittest.TestCase):
             again, new_owner = reserve()
             self.assertEqual(again, GROUP)
             self.assertNotEqual(owner, new_owner)
+
+    @unittest.skipUnless(shutil.which('cmake'), 'CMake required')
+    def test_reservation_refuses_full_workspace_without_touching_existing_trees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / 'reserve.cmake'
+            script.write_text('cmake_minimum_required(VERSION 3.24)\ninclude("${HELPER}")\n'
+                              'hobl_reserve_build("${GROUP}")\n')
+            trees = [root / f'b-{i:016x}' for i in range(8)]
+            for tree in trees:
+                tree.mkdir()
+                (tree / 'witness').write_text(tree.name)
+            result = subprocess.run(['cmake', f'-DHELPER={HERE / "reserve-build.cmake"}', f'-DWORK_ROOT={root}',
+                                     f'-DGROUP={GROUP}', '-P', script], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('limit: 8', result.stderr)
+            self.assertCountEqual(root.glob('b-*'), trees)
+            for tree in trees:
+                self.assertEqual((tree / 'witness').read_text(), tree.name)
+
+    @unittest.skipUnless(shutil.which('cmake') and (os.name != 'nt' or shutil.which('pwsh')),
+                         'CMake and platform disk query required')
+    def test_free_space_preflight_rejects_shortfall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / 'space.cmake'
+            script.write_text('cmake_minimum_required(VERSION 3.24)\ninclude("${HELPER}")\n'
+                              'hobl_check_build_space("${WORK_ROOT}" "${MINIMUM}")\n')
+            args = ['cmake', f'-DHELPER={HERE / "reserve-build.cmake"}', f'-DWORK_ROOT={root}']
+            subprocess.run([*args, '-DMINIMUM=0', '-P', script], check=True, capture_output=True, text=True)
+            result = subprocess.run([*args, '-DMINIMUM=9223372036854775807', '-P', script],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Insufficient OpenCV workspace free space', result.stderr)
 
     def test_native_remove_is_confined_to_owned_tree(self):
         with tempfile.TemporaryDirectory() as tmp:

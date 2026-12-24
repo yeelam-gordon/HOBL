@@ -417,7 +417,11 @@ On Windows and macOS, HOBL removes only this attempt's `b-...` directories
 collects the results. A failed loop, disabled collection or missing archive
 receipt leaves the trees in place. To keep even a successful build, set
 `opencv_build:keep_build_dirs=true` or `mac_opencv_build:keep_build_dirs=true`.
-Retries use a free directory instead of overwriting a retained one. Source
+Retries use a free directory instead of overwriting a retained one. Setup
+requires at least 10 GiB free on the workspace volume, checks again before
+reservation, and refuses to reserve a ninth build slot in the same workspace.
+Nothing is evicted automatically; archive or remove completed builds before
+retrying. The free-space check is a minimum, not a guarantee for every recipe. Source
 checkouts, shared dependencies, logs, archived results and pre-existing
 builds are not cleanup targets. Cleanup is outside the build timer.
 
@@ -431,11 +435,11 @@ directory, ref/SHA, device, recipe, tools, HOBL version label, phase, index,
 elapsed time (if available) and failures identify each sample.
 
 The host writes **one** `<scenario>_results.csv` in the run directory before
-report callbacks. All requested warm-ups must pass. Only successful measured rounds contribute. Each group has
+report callbacks. All requested warm-ups and measured rounds must pass. Each group has
 its selected statistic, min/max seconds, warm-up/measured/valid counts and the
 raw directory. `warmup_loops` and `valid_warmup_loops` distinguish requested
 and successful warm-ups; `loops` and `valid_loops` do the same for measured
-builds. With a failed warm-up or no valid measured builds, the group's score,
+builds. With any failed warm-up or measured build, the group's score,
 range and platform timing metrics are `NA`; counts and raw samples are kept
 and the job fails. Interrupted RPCs abort explicitly; partial receipts
 are diagnostic data. Standard study reports include passing jobs.

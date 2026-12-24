@@ -1,10 +1,43 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+function(hobl_check_build_space root minimum_kib)
+    if(CMAKE_HOST_WIN32)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOBL_OPENCV_SPACE_ROOT=${root}"
+            pwsh -NoProfile -NonInteractive -Command
+            "$ErrorActionPreference='Stop'; $vol=@(Get-Volume -FilePath $env:HOBL_OPENCV_SPACE_ROOT); if ($vol.Count -ne 1 -or $null -eq $vol[0].SizeRemaining) { throw 'No unique free-space reading' }; [math]::Floor($vol[0].SizeRemaining / 1KB)"
+            RESULT_VARIABLE status OUTPUT_VARIABLE available OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE detail)
+    else()
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C df -Pk "${root}"
+            RESULT_VARIABLE status OUTPUT_VARIABLE info OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE detail)
+        if(info MATCHES "\n[^ \t\r\n]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+([0-9]+)[ \t]+[0-9]+%")
+            set(available "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    if(NOT status STREQUAL "0" OR NOT available MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "Cannot determine OpenCV workspace free space at ${root}: ${detail}")
+    endif()
+    if(available LESS minimum_kib)
+        message(FATAL_ERROR "Insufficient OpenCV workspace free space at ${root}: ${available} KiB available, ${minimum_kib} KiB required. Free space and retry.")
+    endif()
+endfunction()
+
 # Prefer the stable configuration path, but never reconfigure an existing tree:
 # it may belong to a failed, retained or still-running attempt.
 function(hobl_reserve_build base)
     file(LOCK "${WORK_ROOT}/.build-allocation.lock" GUARD FUNCTION TIMEOUT 30)
+    file(GLOB entries RELATIVE "${WORK_ROOT}" "${WORK_ROOT}/b-*")
+    list(FILTER entries INCLUDE REGEX "^b-[0-9a-f]+$")
+    set(build_count 0)
+    foreach(entry IN LISTS entries)
+        string(LENGTH "${entry}" length)
+        if(length EQUAL 18)
+            math(EXPR build_count "${build_count}+1")
+        endif()
+    endforeach()
+    if(build_count GREATER_EQUAL 8)
+        message(FATAL_ERROR "OpenCV workspace ${WORK_ROOT} has ${build_count} build slots (limit: 8). Archive or clean up completed builds before retrying. No existing files were removed.")
+    endif()
     set(slot "${base}")
     set(index 0)
     while(EXISTS "${WORK_ROOT}/b-${slot}" OR IS_SYMLINK "${WORK_ROOT}/b-${slot}")

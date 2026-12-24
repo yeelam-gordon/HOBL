@@ -68,6 +68,10 @@ def collect(directory, win, cfg, inputs, inventory=None, model=None, hashes=None
 
     measure(directory, module, directory.name, 'fixture', host_version, cfg, groups, invoke,
             capture if inventory else None)
+    return read_summary(directory, module)
+
+
+def read_summary(directory, module):
     with (directory / f'{module}_results.csv').open(newline='') as stream:
         return dict(csv.reader(stream))
 
@@ -357,18 +361,23 @@ class ResultsTests(unittest.TestCase):
                     cfg = configuration(win, warmup_loops='1', loops='4', summary_stat=method)
                     inputs = {'4.x': dict(warmup=[90], measured=[10, 12, 20, None]),
                               '5.x': dict(warmup=[190], measured=[30, None, 40, 65])}
-                    result = collect(root, win, cfg, inputs)
+                    with self.assertRaisesRegex(RuntimeError, 'passed 3/4 requested measured'):
+                        collect(root, win, cfg, inputs)
                     reverse = root / 'reverse'
                     reverse.mkdir()
-                    reversed_result = collect(reverse, win, cfg, dict(reversed(inputs.items())))
+                    with self.assertRaisesRegex(RuntimeError, 'passed 3/4 requested measured'):
+                        collect(reverse, win, cfg, dict(reversed(inputs.items())))
+                    module = 'opencv_build' if win else 'mac_opencv_build'
+                    result = read_summary(root, module)
+                    reversed_result = read_summary(reverse, module)
                     for key in result:
                         if key != 'opencv_report_name' and not key.endswith('_run_id'):
                             self.assertEqual(result[key], reversed_result[key])
-                    for ref, expected in zip(inputs, (12, 40) if method == 'median' else (14, 45)):
+                    for ref in inputs:
                         prefix = f'{ref}_{ref[0] * 16}_{method}_'
-                        self.assertEqual(float(result[prefix + 'scenario_runtime']), expected)
+                        self.assertEqual(result[prefix + 'scenario_runtime'], 'NA')
                         self.assertEqual(result[prefix + 'valid_loops'], '3')
-                        self.assertEqual(result[prefix + 'max_seconds'], '20' if ref == '4.x' else '65')
+                        self.assertEqual(result[prefix + 'max_seconds'], 'NA')
                         self.assertEqual(len(list((root / result[prefix + 'raw_records']).glob('*.json'))), 5)
 
     def test_single_value_even_median_and_no_score(self):
